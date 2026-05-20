@@ -26,7 +26,7 @@ class Song extends HiveObject {
   final String thumbnailUrl;
 
   @HiveField(7)
-  final int durationSeconds;
+  int durationSeconds;
 
   @HiveField(8)
   bool isLiked;
@@ -43,8 +43,8 @@ class Song extends HiveObject {
   @HiveField(12)
   DateTime? streamUrlExpiry;
 
-  // Not persisted — populated from search results only.
-  final String? playCount;
+  @HiveField(13)
+  String? playCount;
 
   Song({
     required this.id,
@@ -62,6 +62,9 @@ class Song extends HiveObject {
     this.streamUrlExpiry,
     this.playCount,
   });
+
+  /// Update play count without creating a new Song instance (used after fetch).
+  void setPlayCount(String? value) => playCount = value;
 
   bool get isAvailableOffline => cachedAudioPath != null;
 

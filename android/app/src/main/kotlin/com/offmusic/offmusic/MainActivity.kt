@@ -63,7 +63,13 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // Initialise logger first so all subsequent channel/bridge setup is logged.
+        AppLogger.init(applicationContext)
+
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        // Debug log channel — lets Flutter write to the shared log file
+        LogChannel(MethodChannel(messenger, LogChannel.NAME))
 
         // Stream URL channel — for Dart-side fallback URL resolution
         StreamUrlChannel(MethodChannel(messenger, StreamUrlChannel.NAME))

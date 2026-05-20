@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/song.dart';
 import '../models/lyrics.dart';
 import 'cache_service.dart';
 import 'database_service.dart';
+import 'logger_service.dart';
 
 enum RepeatMode { none, all, one }
 
@@ -75,6 +77,9 @@ class AudioPlayerService {
 
   final DatabaseService _db;
   final CacheService _cache;
+  /// iOS only: called with a videoId, must return a resolved stream URL.
+  /// On Android this is null — the native layer resolves URLs internally.
+  final Future<String?> Function(String videoId)? _streamUrlResolver;
 
   final _stateController = StreamController<PlayerState>.broadcast();
   final _songCachedController = StreamController<String>.broadcast();
@@ -90,7 +95,8 @@ class AudioPlayerService {
   Stream<String> get songCachedStream => _songCachedController.stream;
   PlayerState get state => _state;
 
-  AudioPlayerService(this._db, this._cache) {
+  AudioPlayerService(this._db, this._cache, {Future<String?> Function(String videoId)? streamUrlResolver})
+      : _streamUrlResolver = streamUrlResolver {
     _eventSub = _events.receiveBroadcastStream().listen(
       _onNativeEvent,
       onError: (e) {
@@ -106,9 +112,9 @@ class AudioPlayerService {
 
     // Commands routed from notification buttons (next/prev) and Android Auto
     final command = map['command'] as String?;
-    if (command == 'skipNext') { unawaited(skipNext()); return; }
-    if (command == 'skipPrev') { unawaited(skipPrevious()); return; }
-    if (command == 'songEnded') { unawaited(_onSongEnded()); return; }
+    if (command == 'skipNext') { AppLog.i('AudioService', 'native→skipNext'); unawaited(skipNext()); return; }
+    if (command == 'skipPrev') { AppLog.i('AudioService', 'native→skipPrev'); unawaited(skipPrevious()); return; }
+    if (command == 'songEnded') { AppLog.i('AudioService', 'native→songEnded | repeatMode=${_state.repeatMode}'); unawaited(_onSongEnded()); return; }
     if (command == 'autoQueue') {
       // Android Auto expanded a collection (quick picks / liked / playlist /
       // category) — sync Flutter's queue so the UI and skip logic are correct.
@@ -150,13 +156,17 @@ class AudioPlayerService {
 
     final error = map['error'] as String?;
     if (error != null) {
-      debugPrint('[Audio] native error: $error');
+      AppLog.e('AudioService', 'native error: $error');
       _stopPositionTimer();
       _updateState(_state.copyWith(isLoading: false, isPlaying: false, error: error));
       return;
     }
 
     final isPlaying = map['isPlaying'] as bool? ?? _state.isPlaying;
+    // Log play↔pause transitions only (not every position tick)
+    if (isPlaying != _state.isPlaying) {
+      AppLog.i('AudioService', 'isPlaying changed: ${_state.isPlaying} → $isPlaying | song=${_state.currentSong?.id?.substring(0, 11) ?? "none"}');
+    }
     final position = Duration(milliseconds: (map['position'] as num?)?.toInt() ?? 0);
     final duration = Duration(milliseconds: (map['duration'] as num?)?.toInt() ?? 0);
 
@@ -165,11 +175,20 @@ class AudioPlayerService {
     //   1. App reopened while music was playing in the background.
     //   2. Android Auto initiated playback of a song Flutter didn't request.
     final nativeVideoId = map['videoId'] as String?;
-    Song? restoredSong;
-    if (nativeVideoId != null &&
+    final nativeDiffersFromCurrent = nativeVideoId != null &&
         nativeVideoId.isNotEmpty &&
-        _state.currentSong?.id != nativeVideoId) {
-      restoredSong = _db.getSong(nativeVideoId);
+        _state.currentSong?.id != nativeVideoId;
+
+    // If we're actively loading a new song and native is still reporting the
+    // OLD song (transition window), ignore the stale update entirely. This
+    // prevents the old song's position from being shown after the user selects
+    // a new song, and stops the old song's metadata from overwriting the new
+    // song that Flutter already set in state.
+    if (nativeDiffersFromCurrent && _state.isLoading) return;
+
+    Song? restoredSong;
+    if (nativeDiffersFromCurrent) {
+      restoredSong = _db.getSong(nativeVideoId!);
       if (restoredSong == null) {
         // Build a minimal Song from the metadata in the event so the mini
         // player and now-playing screen can at least show title/artist.
@@ -230,6 +249,7 @@ class AudioPlayerService {
   }
 
   Future<void> playSong(Song song, {List<Song>? queue, int? index, bool playlistMode = false}) async {
+    AppLog.i('AudioService', 'playSong | id=${song.id.substring(0, 11)} title="${song.title}" queueLen=${(queue ?? [song]).length} idx=${index ?? 0}');
     final newQueue = queue ?? [song];
     final newIndex = index ?? 0;
 
@@ -240,6 +260,8 @@ class AudioPlayerService {
       isLoading: true,
       clearError: true,
       playlistMode: playlistMode,
+      position: Duration.zero,
+      duration: Duration.zero,
     ));
 
     await _db.saveSong(song);
@@ -267,6 +289,16 @@ class AudioPlayerService {
       if (cachedPath != null) {
         debugPrint('[Audio] playing from cache: $cachedPath');
         await _method.invokeMethod('play', {...meta, 'filePath': cachedPath});
+      } else if (!kIsWeb && Platform.isIOS) {
+        // iOS native player cannot resolve YouTube video IDs — resolve here.
+        final streamUrl = await _streamUrlResolver?.call(song.id);
+        if (id != _activeLoadId) return; // superseded while resolving
+        if (streamUrl == null || streamUrl.isEmpty) {
+          _updateState(_state.copyWith(isLoading: false, error: 'Could not resolve stream URL'));
+          return;
+        }
+        await _method.invokeMethod('play', {...meta, 'streamUrl': streamUrl});
+        if (id == _activeLoadId) _cacheInBackground(song);
       } else {
         await _method.invokeMethod('play', meta);
         // Only cache in background if this load is still the active one.
@@ -291,10 +323,13 @@ class AudioPlayerService {
     if (song.isAvailableOffline) return true;
     try {
       final destPath = await _cache.getAudioFilePath(song.id);
-      await _method.invokeMethod('downloadAudio', {
-        'videoId': song.id,
-        'destPath': destPath,
-      });
+      final Map<String, String> args = {'videoId': song.id, 'destPath': destPath};
+      if (!kIsWeb && Platform.isIOS) {
+        final streamUrl = await _streamUrlResolver?.call(song.id);
+        if (streamUrl == null || streamUrl.isEmpty) return false;
+        args['streamUrl'] = streamUrl;
+      }
+      await _method.invokeMethod('downloadAudio', args);
       await _db.updateSongCache(song.id, destPath);
       _songCachedController.add(song.id);
       debugPrint('[Audio] cached: ${song.id}');
@@ -306,6 +341,8 @@ class AudioPlayerService {
   }
 
   Future<void> togglePlay() async {
+    final action = _state.isPlaying ? 'pause' : 'resume';
+    AppLog.i('AudioService', 'togglePlay → $action | song=${_state.currentSong?.id?.substring(0, 11) ?? "none"}');
     try {
       if (_state.isPlaying) {
         await _method.invokeMethod('pause');
@@ -313,7 +350,7 @@ class AudioPlayerService {
         await _method.invokeMethod('resume');
       }
     } catch (e) {
-      debugPrint('[Audio] togglePlay error: $e');
+      AppLog.e('AudioService', 'togglePlay error: $e');
     }
   }
 
@@ -332,7 +369,7 @@ class AudioPlayerService {
         ? (DateTime.now().millisecondsSinceEpoch % queue.length)
         : (_state.queueIndex + 1) % queue.length;
     final next = queue[nextIndex];
-    _updateState(_state.copyWith(queueIndex: nextIndex, currentSong: next));
+    _updateState(_state.copyWith(queueIndex: nextIndex, currentSong: next, position: Duration.zero, duration: Duration.zero));
     await _loadAndPlay(next);
   }
 
@@ -345,7 +382,7 @@ class AudioPlayerService {
     if (queue.isEmpty) return;
     int prevIndex = (_state.queueIndex - 1 + queue.length) % queue.length;
     final prev = queue[prevIndex];
-    _updateState(_state.copyWith(queueIndex: prevIndex, currentSong: prev));
+    _updateState(_state.copyWith(queueIndex: prevIndex, currentSong: prev, position: Duration.zero, duration: Duration.zero));
     await _loadAndPlay(prev);
   }
 
@@ -440,11 +477,12 @@ class AudioPlayerService {
     } catch (_) {}
   }
 
-  static Map<String, String> _songToAutoMap(Song song) => {
+  static Map<String, String?> _songToAutoMap(Song song) => {
     'id': song.id,
     'title': song.title,
     'artist': song.artist,
     'thumbnailUrl': song.thumbnailUrl,
+    'cachedAudioPath': song.cachedAudioPath,
   };
 
   Future<void> dispose() async {

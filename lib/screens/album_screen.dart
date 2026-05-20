@@ -5,6 +5,7 @@ import '../models/album.dart';
 import '../models/song.dart';
 import '../providers/player_provider.dart';
 import '../providers/library_provider.dart';
+import '../services/database_service.dart';
 import '../services/youtube_service.dart';
 import '../widgets/song_tile.dart';
 
@@ -29,11 +30,24 @@ class _AlbumScreenState extends State<AlbumScreen> {
 
   Future<void> _loadSongs() async {
     final yt = context.read<YouTubeService>();
+    final db = context.read<DatabaseService>();
     final (songs, _) = await yt.getAlbumSongs(widget.album.id,
         fallbackThumb: widget.album.thumbnailUrl);
+    // Merge cached playCount / durationSeconds from DB for richer display.
+    final enriched = songs.map((s) {
+      final stored = db.getSong(s.id);
+      if (stored == null) return s;
+      if (stored.playCount != null && s.playCount == null) {
+        s.playCount = stored.playCount;
+      }
+      if (stored.durationSeconds > 0 && s.durationSeconds == 0) {
+        s.durationSeconds = stored.durationSeconds;
+      }
+      return s;
+    }).toList();
     if (mounted) {
       setState(() {
-        _songs = songs;
+        _songs = enriched;
         _loading = false;
       });
     }

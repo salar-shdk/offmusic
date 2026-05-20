@@ -3,6 +3,8 @@
 package com.offmusic.offmusic
 
 import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -35,27 +37,73 @@ private const val CHUNK_LENGTH = 512 * 1024L
  * - OkHttpDataSource with Chrome User-Agent
  * - ResolvingDataSource: video ID → deobfuscated YouTube stream URL
  * - 512 KB chunked range requests (same as Kreate)
+ *
+ * Current song metadata is stored in [PlayerStateStore] so it is accessible
+ * to OffmusicService and PlayerBridge without any additional coupling.
  */
 class OffmusicPlayer(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     val okClient: OkHttpClient = OkHttpClient.Builder().build()
 
+    // ── Audio focus management ────────────────────────────────────────────
+    // We manage audio focus ourselves (handleAudioFocus=false in ExoPlayer)
+    // so we can prevent auto-resume after an explicit disconnect/pause.
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    // True only when ExoPlayer was paused *because we lost audio focus*.
+    // Stays false when paused by explicit user action or Auto disconnect.
+    @Volatile private var pausedByFocusLoss = false
+
+    private val audioFocusRequest: AudioFocusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener({ focusChange ->
+                mainHandler.post {
+                    when (focusChange) {
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            AppLogger.i("Player", "audioFocus GAIN | pausedByFocusLoss=$pausedByFocusLoss | hasDisconnected=${PlayerStateStore.hasDisconnectedThisSession}")
+                            // Resume if we paused due to focus loss (e.g. navigation
+                            // announcement). hasDisconnectedThisSession is intentionally
+                            // NOT checked here — focus loss/gain is independent of Auto
+                            // disconnect state. Blocking resume here caused music to stop
+                            // permanently after any navigation sound while driving.
+                            if (pausedByFocusLoss) {
+                                AppLogger.i("Player", "audioFocus GAIN → resuming")
+                                exoPlayer.play()
+                            }
+                            pausedByFocusLoss = false
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS -> {
+                            AppLogger.w("Player", "audioFocus LOSS | isPlaying=${exoPlayer.isPlaying}")
+                            pausedByFocusLoss = exoPlayer.isPlaying
+                            exoPlayer.pause()
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                            AppLogger.w("Player", "audioFocus LOSS_TRANSIENT | isPlaying=${exoPlayer.isPlaying}")
+                            // Keep true if already set — multiple transient losses may stack.
+                            pausedByFocusLoss = pausedByFocusLoss || exoPlayer.isPlaying
+                            exoPlayer.pause()
+                        }
+                    }
+                }
+            }, Handler(Looper.getMainLooper()))
+            .build()
+    }
+
     var onStateChange: ((Map<String, Any?>) -> Unit)? = null
     var onSkipNext: (() -> Unit)? = null
     var onSkipPrev: (() -> Unit)? = null
 
-    // Current song metadata — persists across Flutter engine restarts so Dart
-    // can restore its state when the app is reopened while music is playing.
-    var currentVideoId: String = ""
-    var currentTitle: String = ""
-    var currentArtist: String = ""
-    var currentThumbnailUrl: String = ""
-
     private fun buildDataSourceFactory(): ResolvingDataSource.Factory {
-        // OkHttpDataSource with Chrome UA — same as Kreate's OkHttpDataSource.Factory
         val okhttpFactory = OkHttpDataSource.Factory(okClient).setUserAgent(CHROME_UA)
-        // DefaultDataSource wraps OkHttp for local file support
         val upstreamFactory = DefaultDataSource.Factory(context, okhttpFactory)
 
         return ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
@@ -85,15 +133,26 @@ class OffmusicPlayer(private val context: Context) {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build(),
-            /* handleAudioFocus= */ true,
+            /* handleAudioFocus= */ false,  // We manage focus ourselves via audioFocusRequest
         )
+        // Automatically pause when audio output becomes "noisy" (headphone unplug,
+        // Bluetooth A2DP disconnect, Android Auto BT disconnect). This is the
+        // standard, reliable mechanism recommended by the Android docs and used by
+        // OuterTune / InnerTune. It replaces the custom AudioDeviceCallback which
+        // was too broad and fired for unrelated device changes.
+        .setHandleAudioBecomingNoisy(true)
         .build()
         .also { player ->
             player.addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) = emitState()
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    AppLogger.i("Player", "isPlayingChanged → $isPlaying | state=${playbackStateName(player.playbackState)} | videoId=${PlayerStateStore.videoId.take(11)}")
+                    emitState()
+                }
                 override fun onPlaybackStateChanged(state: Int) {
+                    AppLogger.i("Player", "playbackStateChanged → ${playbackStateName(state)} | isPlaying=${player.isPlaying} | videoId=${PlayerStateStore.videoId.take(11)}")
                     emitState()
                     if (state == Player.STATE_ENDED) {
+                        AppLogger.i("Player", "songEnded → notifying Flutter")
                         mainHandler.post {
                             onStateChange?.invoke(mapOf("command" to "songEnded"))
                         }
@@ -104,24 +163,45 @@ class OffmusicPlayer(private val context: Context) {
                     new: Player.PositionInfo,
                     reason: Int,
                 ) = emitState()
-                override fun onPlayerError(error: PlaybackException) = emitError(error)
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    val reasonName = when (reason) {
+                        Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST        -> "USER_REQUEST"
+                        Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS    -> "AUDIO_FOCUS_LOSS"
+                        Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "AUDIO_BECOMING_NOISY"
+                        Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE              -> "REMOTE"
+                        Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM   -> "END_OF_MEDIA_ITEM"
+                        else -> "UNKNOWN($reason)"
+                    }
+                    AppLogger.w("Player", "playWhenReadyChanged → $playWhenReady reason=$reasonName | state=${playbackStateName(player.playbackState)} | videoId=${PlayerStateStore.videoId.take(11)}")
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    AppLogger.e("Player", "playerError code=${error.errorCode} msg=${error.message}")
+                    emitError(error)
+                }
 
                 /**
-                 * Sync currentVideoId/title/artist when Android Auto (or any
-                 * external controller) switches the media item without going
-                 * through OffmusicPlayer.play(). This ensures Flutter's UI
-                 * always reflects what's actually playing natively.
+                 * Sync PlayerStateStore when Android Auto (or any external
+                 * controller) switches the media item without going through
+                 * OffmusicPlayer.play(). This ensures Flutter's UI always
+                 * reflects what is actually playing natively.
                  */
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val item = mediaItem ?: return
-                    // Strip the "song_" prefix that the Auto browse tree adds.
                     val newId = item.mediaId.removePrefix(OffmusicService.PREFIX_SONG)
-                    if (newId.isBlank() || newId == currentVideoId) return
-                    currentVideoId     = newId
-                    currentTitle       = item.mediaMetadata.title?.toString() ?: newId
-                    currentArtist      = item.mediaMetadata.artist?.toString() ?: ""
-                    currentThumbnailUrl = item.mediaMetadata.artworkUri?.toString() ?: ""
-                    lastLyricIdx       = -2
+                    if (newId.isBlank() || newId == PlayerStateStore.videoId) return
+                    val reasonName = when (reason) {
+                        Player.MEDIA_ITEM_TRANSITION_REASON_AUTO      -> "AUTO"
+                        Player.MEDIA_ITEM_TRANSITION_REASON_SEEK      -> "SEEK"
+                        Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT    -> "REPEAT"
+                        Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> "PLAYLIST_CHANGED"
+                        else -> "UNKNOWN($reason)"
+                    }
+                    AppLogger.i("Player", "mediaItemTransition reason=$reasonName newId=${newId.take(11)} title=${item.mediaMetadata.title}")
+                    PlayerStateStore.videoId      = newId
+                    PlayerStateStore.title        = item.mediaMetadata.title?.toString() ?: newId
+                    PlayerStateStore.artist       = item.mediaMetadata.artist?.toString() ?: ""
+                    PlayerStateStore.thumbnailUrl = item.mediaMetadata.artworkUri?.toString() ?: ""
+                    lastLyricIdx = -2
                     emitState()
                 }
             })
@@ -131,9 +211,6 @@ class OffmusicPlayer(private val context: Context) {
      * ForwardingPlayer that intercepts seekToNext/seekToPrevious and routes them
      * back to Flutter instead of advancing within a single-item ExoPlayer queue.
      * Always advertises next/prev as available so the notification shows both buttons.
-     * Overrides both seekToNext/seekToNextMediaItem because Media3 may dispatch either
-     * form, and hasNextMediaItem/hasPreviousMediaItem to prevent silent no-ops when
-     * ExoPlayer's queue contains only one item.
      */
     val routingPlayer: ForwardingPlayer = object : ForwardingPlayer(exoPlayer) {
         override fun getAvailableCommands(): Player.Commands =
@@ -149,6 +226,10 @@ class OffmusicPlayer(private val context: Context) {
         override fun seekToNextMediaItem() { mainHandler.post { onSkipNext?.invoke() } }
         override fun seekToPrevious()          { mainHandler.post { onSkipPrev?.invoke() } }
         override fun seekToPreviousMediaItem() { mainHandler.post { onSkipPrev?.invoke() } }
+        override fun stop() {
+            AppLogger.w("Player", "routingPlayer.stop() — external controller sent STOP | isPlaying=${exoPlayer.isPlaying} state=${playbackStateName(exoPlayer.playbackState)} videoId=${PlayerStateStore.videoId.take(11)}")
+            super.stop()
+        }
     }
 
     // Tracks which lyric line is currently shown in ExoPlayer's subtitle field.
@@ -171,7 +252,6 @@ class OffmusicPlayer(private val context: Context) {
     private fun updateLyricsSubtitle() {
         val lines = AutoDataStore.lyricsWithTimestamps
         if (!AutoDataStore.showAutoLyrics || lines.isEmpty()) {
-            // Just reset the index tracker — do NOT touch ExoPlayer.
             lastLyricIdx = -1
             return
         }
@@ -227,15 +307,21 @@ class OffmusicPlayer(private val context: Context) {
         artist: String = "",
         thumbnailUrl: String = "",
     ) = mainHandler.post {
+        val source = if (!filePath.isNullOrBlank()) "cache" else "stream"
+        AppLogger.i("Player", "play() source=$source videoId=${videoId.take(11)} title=$title")
+        audioManager.requestAudioFocus(audioFocusRequest)
+        pausedByFocusLoss = false  // new playback — don't carry over any stale flag
         val uri = if (!filePath.isNullOrBlank()) {
             Uri.fromFile(File(filePath))  // cached local file — bypasses resolver
         } else {
             videoId.toUri()               // video ID — resolver fetches & deobfuscates URL
         }
-        currentVideoId = videoId
-        currentTitle = title
-        currentArtist = artist
-        currentThumbnailUrl = thumbnailUrl
+        // Update shared state so OffmusicService and emitState() see the new song.
+        PlayerStateStore.videoId         = videoId
+        PlayerStateStore.title           = title
+        PlayerStateStore.artist          = artist
+        PlayerStateStore.thumbnailUrl    = thumbnailUrl
+        PlayerStateStore.cachedAudioPath = filePath?.takeIf { it.isNotBlank() }
         lastLyricIdx = -2 // force lyric line re-evaluation on new song
         exoPlayer.setMediaItem(
             MediaItem.Builder()
@@ -273,10 +359,58 @@ class OffmusicPlayer(private val context: Context) {
         }
     }
 
-    fun pause()  = mainHandler.post { exoPlayer.pause() }
-    fun resume() = mainHandler.post { exoPlayer.play() }
+    fun pause()  = mainHandler.post {
+        AppLogger.i("Player", "pause() called | state=${playbackStateName(exoPlayer.playbackState)} isPlaying=${exoPlayer.isPlaying}")
+        pausedByFocusLoss = false  // explicit pause — don't auto-resume on focus gain
+        exoPlayer.pause()
+    }
+
+    /**
+     * Resume playback. Handles all ExoPlayer states:
+     * - STATE_READY / STATE_BUFFERING: just call play() (normal pause→resume)
+     * - STATE_IDLE: player had an error or was stopped; re-prepare then play
+     * - STATE_ENDED: song finished; seek to start and replay
+     *
+     * This fixes the "resume button does nothing" bug that occurs when ExoPlayer
+     * moves to STATE_IDLE after a network error while the UI still shows a song.
+     */
+    fun resume() = mainHandler.post {
+        val stateName = playbackStateName(exoPlayer.playbackState)
+        AppLogger.i("Player", "resume() called | state=$stateName isPlaying=${exoPlayer.isPlaying} items=${exoPlayer.mediaItemCount}")
+        when (exoPlayer.playbackState) {
+            Player.STATE_IDLE -> {
+                if (exoPlayer.mediaItemCount > 0) {
+                    AppLogger.w("Player", "resume() in STATE_IDLE — re-preparing")
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                } else {
+                    AppLogger.w("Player", "resume() in STATE_IDLE with no media — ignoring")
+                }
+            }
+            Player.STATE_ENDED -> {
+                AppLogger.i("Player", "resume() in STATE_ENDED — seeking to 0 and replaying")
+                exoPlayer.seekTo(0)
+                exoPlayer.play()
+            }
+            else -> exoPlayer.play()
+        }
+    }
+
     fun seek(ms: Long) = mainHandler.post { exoPlayer.seekTo(ms) }
-    fun stop()   = mainHandler.post { exoPlayer.stop() }
+    fun stop()   = mainHandler.post {
+        AppLogger.i("Player", "stop() called")
+        pausedByFocusLoss = false
+        audioManager.abandonAudioFocusRequest(audioFocusRequest)
+        exoPlayer.stop()
+    }
+
+    private fun playbackStateName(state: Int) = when (state) {
+        Player.STATE_IDLE      -> "IDLE"
+        Player.STATE_BUFFERING -> "BUFFERING"
+        Player.STATE_READY     -> "READY"
+        Player.STATE_ENDED     -> "ENDED"
+        else                   -> "UNKNOWN($state)"
+    }
 
     /**
      * Download a song to [destPath] using parallel range requests (blocking — call from
@@ -289,7 +423,6 @@ class OffmusicPlayer(private val context: Context) {
         dest.parentFile?.mkdirs()
 
         // Probe for content length via a tiny range request.
-        // YouTube CDN always returns Content-Range: bytes 0-0/TOTAL on a Range: bytes=0-0 request.
         val probeReq = okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", CHROME_UA)
@@ -297,7 +430,6 @@ class OffmusicPlayer(private val context: Context) {
             .build()
         val contentLength: Long = try {
             okClient.newCall(probeReq).execute().use { res ->
-                // Content-Range: bytes 0-0/1234567
                 res.header("Content-Range")
                     ?.substringAfterLast('/')
                     ?.trim()
@@ -329,7 +461,6 @@ class OffmusicPlayer(private val context: Context) {
                         okClient.newCall(req).execute().use { res ->
                             val bytes = res.body?.bytes()
                                 ?: throw Exception("Empty chunk $i")
-                            // FileChannel.write(buf, pos) is thread-safe for distinct positions
                             channel.write(java.nio.ByteBuffer.wrap(bytes), start)
                         }
                     }
@@ -362,10 +493,10 @@ class OffmusicPlayer(private val context: Context) {
             "duration"     to dur,
             // Always include song metadata so Flutter can restore state when
             // the app is reopened while music is playing in the background.
-            "videoId"      to currentVideoId,
-            "title"        to currentTitle,
-            "artist"       to currentArtist,
-            "thumbnailUrl" to currentThumbnailUrl,
+            "videoId"      to PlayerStateStore.videoId,
+            "title"        to PlayerStateStore.title,
+            "artist"       to PlayerStateStore.artist,
+            "thumbnailUrl" to PlayerStateStore.thumbnailUrl,
         ))
     }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../models/song.dart';
 import '../services/audio_service.dart';
@@ -15,8 +16,14 @@ class HomeProvider extends ChangeNotifier {
   List<Song> _recommendedSongs = [];
   bool _recommendedLoading = false;
   bool _filling = false;
-  // Only set after a SUCCESSFUL fill to allow retries on failure.
   String? _lastFilledSongId;
+
+  // Track songs played since last Quick Picks refresh.
+  int _playsSinceRefresh = 0;
+  String? _lastSeenSongId;
+  static const _kRefreshEvery = 5; // refresh Quick Picks every 5 songs played
+  static const _kQuickPicksTarget = 24;
+  static const _kMaxPerArtist = 3; // max songs per artist for variety
 
   HomeProvider(this._homeService, this._db, this._audioService, this._yt) {
     _loadRecommended();
@@ -32,39 +39,114 @@ class HomeProvider extends ChangeNotifier {
     _recommendedLoading = true;
     notifyListeners();
 
-    const fallbacks = ['dQw4w9WgXcQ', 'kXYiU_JCYtU', '09R8_2nJtjg'];
-    final topIds = _db.getMostPlayedSongIds(limit: 3);
-    final seeds = topIds.isNotEmpty ? topIds : fallbacks;
-
-    // Fetch related songs for every seed in parallel.
-    final results = await Future.wait(
-      seeds.map((id) => _homeService.getRelatedSongs(id)),
-    );
-
-    final seen = <String>{};
-    final merged = <Song>[];
-    for (final list in results) {
-      for (final song in list) {
-        if (seen.add(song.id)) merged.add(song);
-      }
-    }
-
-    // Supplement with popular search results if we got fewer than 20 songs.
-    if (merged.length < 20) {
-      try {
-        final popular =
-            await _homeService.getCategorySongs('top hits popular music 2024');
-        for (final song in popular.songs) {
-          if (seen.add(song.id)) merged.add(song);
-        }
-      } catch (_) {}
-    }
-
-    _recommendedSongs = merged;
+    final picks = await _buildQuickPicks();
+    _recommendedSongs = picks;
     _recommendedLoading = false;
     notifyListeners();
     unawaited(_audioService.setAutoQuickPicks(_recommendedSongs));
     unawaited(_loadAutoCategories());
+  }
+
+  /// Builds exactly [_kQuickPicksTarget] Quick Picks using YouTube's Auto Mix.
+  ///
+  /// Seeds come from the user's listening history (recently played → most
+  /// played → liked songs). For each seed, the YouTube Music RDAMVM radio
+  /// endpoint returns ~25 genuinely similar songs — the same engine as YTM's
+  /// "Start Radio" feature. Songs are pooled, deduplicated, capped at
+  /// [_kMaxPerArtist] per artist for variety, and shuffled.
+  ///
+  /// Falls back to category search when listening history is absent or the
+  /// recommendation pool is too small.
+  Future<List<Song>> _buildQuickPicks() async {
+    final rng = Random();
+    final seeds = _buildSeeds();
+
+    if (seeds.isEmpty) return _categoryFallbackPicks(rng);
+
+    final seen = <String>{};
+    final artistCount = <String, int>{};
+    final pool = <Song>[];
+
+    // Process seeds in batches of 3 (avoid hammering the API in parallel).
+    for (int i = 0; i < seeds.length; i += 3) {
+      if (pool.length >= _kQuickPicksTarget * 2) break;
+      final batch = seeds.skip(i).take(3).toList();
+      final results = await Future.wait(
+        batch.map((seed) => _homeService.getAutoMix(seed.id)),
+      );
+      for (final songs in results) {
+        for (final song in songs) {
+          if (!seen.add(song.id)) continue;
+          final count = artistCount[song.artist] ?? 0;
+          if (count >= _kMaxPerArtist) continue;
+          pool.add(song);
+          artistCount[song.artist] = count + 1;
+        }
+      }
+    }
+
+    // Top up with category songs when recommendations aren't enough.
+    if (pool.length < _kQuickPicksTarget) {
+      final extra = await _categoryFallbackPicks(rng);
+      for (final s in extra) {
+        if (seen.add(s.id)) pool.add(s);
+        if (pool.length >= _kQuickPicksTarget) break;
+      }
+    }
+
+    pool.shuffle(rng);
+    return pool.take(_kQuickPicksTarget).toList();
+  }
+
+  /// Builds an ordered seed list from listening history.
+  ///
+  /// Priority: recently played (strongest signal — what you've been listening
+  /// to lately) → most played (all-time favorites) → liked songs.
+  /// Downloads are NOT used as seeds because downloading ≠ musical preference.
+  List<Song> _buildSeeds() {
+    final seen = <String>{};
+    final seeds = <Song>[];
+
+    // 1. Recently played — up to 5
+    for (final id in _db.getRecentlyPlayedSongIds(limit: 8)) {
+      final song = _db.getSong(id);
+      if (song != null && seen.add(song.id)) seeds.add(song);
+      if (seeds.length >= 5) break;
+    }
+
+    // 2. Most played — up to 3 additional
+    for (final id in _db.getMostPlayedSongIds(limit: 6)) {
+      final song = _db.getSong(id);
+      if (song != null && seen.add(song.id)) seeds.add(song);
+      if (seeds.length >= 8) break;
+    }
+
+    // 3. Liked songs — up to 2 additional
+    final liked = List<Song>.from(_db.getLikedSongs())..shuffle();
+    for (final song in liked) {
+      if (seen.add(song.id)) seeds.add(song);
+      if (seeds.length >= 10) break;
+    }
+
+    return seeds;
+  }
+
+  /// Full category fallback: fetches all auto-categories and returns a
+  /// shuffled sample of [_kQuickPicksTarget] songs.
+  Future<List<Song>> _categoryFallbackPicks(Random rng) async {
+    final seen = <String>{};
+    final all = <Song>[];
+    await Future.wait(_kAutoCategories.map((cat) async {
+      try {
+        final result = await _homeService.getCategorySongs(
+            cat.$1.replaceAll('_', ' '));
+        for (final s in result.songs) {
+          if (seen.add(s.id)) all.add(s);
+        }
+      } catch (_) {}
+    }));
+    all.shuffle(rng);
+    return all.take(_kQuickPicksTarget).toList();
   }
 
   static const _kAutoCategories = [
@@ -137,10 +219,21 @@ class HomeProvider extends ChangeNotifier {
   // ── Auto-fill for songs played from search / library ─────────────────────
 
   void _onPlayerState(PlayerState state) {
-    if (state.playlistMode) return;
     if (state.currentSong == null) return;
-
     final songId = state.currentSong!.id;
+
+    // Count unique song changes to know when to refresh Quick Picks.
+    if (songId != _lastSeenSongId) {
+      _lastSeenSongId = songId;
+      _playsSinceRefresh++;
+      if (_playsSinceRefresh >= _kRefreshEvery && !_recommendedLoading) {
+        _playsSinceRefresh = 0;
+        unawaited(_refreshQuickPicksQuietly());
+      }
+    }
+
+    if (state.playlistMode) return;
+
     final queueLen = state.queue.length;
     final idx = state.queueIndex;
 
@@ -153,6 +246,17 @@ class HomeProvider extends ChangeNotifier {
     // Auto-extend when within 2 songs of the end.
     if (!_filling && queueLen > 1 && idx >= queueLen - 2) {
       _extendQueue(state.currentSong!);
+    }
+  }
+
+  /// Silently rebuilds Quick Picks in the background after songs are played.
+  /// Does not show a loading indicator — updates when ready.
+  Future<void> _refreshQuickPicksQuietly() async {
+    final picks = await _buildQuickPicks();
+    if (picks.isNotEmpty) {
+      _recommendedSongs = picks;
+      notifyListeners();
+      unawaited(_audioService.setAutoQuickPicks(_recommendedSongs));
     }
   }
 
@@ -208,22 +312,21 @@ class HomeProvider extends ChangeNotifier {
     }
   }
 
-  /// Fetches songs similar to [seed] using search (reliable) then cached fallback.
+  /// Fetches songs similar to [seed] for queue filling.
+  /// Primary: RDAMVM Auto Mix (YouTube's radio algorithm).
+  /// Secondary: "next" related endpoint.
+  /// Fallback: cached songs.
   Future<List<Song>> _fetchRelated(Song seed) async {
-    // Primary: use the search-based getSimilarSongs which uses the same
-    // reliable endpoint as song search.
     try {
-      final songs = await _yt.getSimilarSongs(seed);
+      final songs = await _homeService.getAutoMix(seed.id);
       if (songs.isNotEmpty) return songs;
     } catch (_) {}
 
-    // Secondary: try the "next" related endpoint.
     try {
       final songs = await _homeService.getRelatedSongs(seed.id);
       if (songs.isNotEmpty) return songs;
     } catch (_) {}
 
-    // Offline fallback: shuffled cached songs.
     debugPrint('[Home] offline fallback queue for ${seed.id}');
     return _db.getCachedSongs()
         .where((s) => s.id != seed.id)

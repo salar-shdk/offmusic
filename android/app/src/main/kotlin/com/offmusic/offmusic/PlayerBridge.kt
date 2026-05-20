@@ -70,13 +70,14 @@ class PlayerBridge(
                         val title        = call.argument<String>("title") ?: ""
                         val artist       = call.argument<String>("artist") ?: ""
                         val thumbnailUrl = call.argument<String>("thumbnailUrl") ?: ""
+                        AppLogger.i("Bridge", "Flutter→play | videoId=${videoId.take(11)} title=$title cached=${filePath != null}")
                         player.play(videoId, filePath, title, artist, thumbnailUrl)
                         result.success(null)
                     }
                 }
-                "pause"  -> { player.pause();  result.success(null) }
-                "resume" -> { player.resume(); result.success(null) }
-                "stop"   -> { player.stop();   result.success(null) }
+                "pause"  -> { AppLogger.i("Bridge", "Flutter→pause"); player.pause();  result.success(null) }
+                "resume" -> { AppLogger.i("Bridge", "Flutter→resume | exoState=${player.exoPlayer.playbackState} isPlaying=${player.exoPlayer.isPlaying}"); player.resume(); result.success(null) }
+                "stop"   -> { AppLogger.i("Bridge", "Flutter→stop");  player.stop();   result.success(null) }
                 "seek"   -> {
                     val ms = (call.argument<Number>("positionMs"))?.toLong() ?: 0L
                     player.seek(ms)
@@ -164,10 +165,11 @@ class PlayerBridge(
     private fun parseAutoSongs(raw: List<Map<String, Any?>>?): List<AutoDataStore.AutoSong> =
         raw?.map { m ->
             AutoDataStore.AutoSong(
-                id           = m["id"]           as? String ?: "",
-                title        = m["title"]        as? String ?: "",
-                artist       = m["artist"]       as? String ?: "",
-                thumbnailUrl = m["thumbnailUrl"] as? String ?: "",
+                id              = m["id"]              as? String ?: "",
+                title           = m["title"]           as? String ?: "",
+                artist          = m["artist"]          as? String ?: "",
+                thumbnailUrl    = m["thumbnailUrl"]    as? String ?: "",
+                cachedAudioPath = (m["cachedAudioPath"] as? String)?.takeIf { it.isNotBlank() },
             )
         } ?: emptyList()
 

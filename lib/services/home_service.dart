@@ -72,6 +72,53 @@ class HomeService {
     }
   }
 
+  /// Fetches a YouTube Music Auto Mix (radio) seeded from [videoId].
+  ///
+  /// Uses the RDAMVM playlist ID, which is the same engine YouTube Music uses
+  /// for its "Start Radio" feature — returns 25+ genuinely similar songs based
+  /// on tempo, genre, mood, and listening patterns. This is far more accurate
+  /// than searching by artist name.
+  Future<List<Song>> getAutoMix(String videoId) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$_baseUrl/next?key=$_apiKey'),
+            headers: _headers,
+            body: jsonEncode({
+              ..._ctx,
+              'videoId': videoId,
+              'playlistId': 'RDAMVM$videoId',
+              'isAudioOnly': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (response.statusCode != 200) return [];
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final contents = _dig(data, [
+        'contents',
+        'singleColumnMusicWatchNextResultsRenderer',
+        'tabbedRenderer',
+        'watchNextTabbedResultsRenderer',
+        'tabs', 0,
+        'tabRenderer', 'content',
+        'musicQueueRenderer', 'content',
+        'playlistPanelRenderer', 'contents',
+      ]) as List?;
+
+      if (contents == null) return [];
+      return contents
+          .map(_parsePanelItem)
+          .whereType<Song>()
+          .where((s) => s.id != videoId)
+          .toList();
+    } catch (e) {
+      debugPrint('[Home] getAutoMix error: $e');
+      return [];
+    }
+  }
+
   Song? _parsePanelItem(dynamic raw) {
     final map = raw as Map<String, dynamic>?;
     // Handle both direct and wrapped panel video renderers
@@ -219,8 +266,6 @@ class HomeService {
     final cols = item['flexColumns'] as List?;
     final title = (_dig(cols, [0, 'musicResponsiveListItemFlexColumnRenderer',
           'text', 'runs', 0, 'text'])) as String?;
-    final artist = (_dig(cols, [1, 'musicResponsiveListItemFlexColumnRenderer',
-          'text', 'runs', 0, 'text'])) as String?;
     final thumbs = (_dig(item, ['thumbnail', 'musicThumbnailRenderer',
           'thumbnail', 'thumbnails'])) as List?;
     final thumb = _upgradeThumb(thumbs?.isNotEmpty == true
@@ -228,6 +273,63 @@ class HomeService {
         : null);
 
     if (title == null) return null;
+
+    // Duration from fixedColumns[0]
+    final durationRe = RegExp(r'^\d+:\d{2}(?::\d{2})?$');
+    final fixedCols = item['fixedColumns'] as List?;
+    final fixedDurText = (_dig(fixedCols, [
+      0, 'musicResponsiveListItemFixedColumnRenderer', 'text', 'runs', 0, 'text',
+    ]) as String?)?.trim() ?? '';
+    int durationSeconds = 0;
+    if (durationRe.hasMatch(fixedDurText)) {
+      final parts = fixedDurText.split(':');
+      durationSeconds = parts.length == 3
+          ? (int.tryParse(parts[0]) ?? 0) * 3600 +
+            (int.tryParse(parts[1]) ?? 0) * 60 +
+            (int.tryParse(parts[2]) ?? 0)
+          : (int.tryParse(parts[0]) ?? 0) * 60 +
+            (int.tryParse(parts[1]) ?? 0);
+    }
+
+    // Artist and play count from subtitle flex columns (1+)
+    String? artist;
+    String? playCount;
+    final playsRe = RegExp(r'(?:plays|views)', caseSensitive: false);
+    final shortNumRe = RegExp(r'^\d[\d.,]*\s*[KkMmBbTt]?$');
+    String? pendingNum;
+    for (int c = 1; c < (cols?.length ?? 0); c++) {
+      final runs = (_dig(cols, [
+        c, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs',
+      ]) as List?) ?? [];
+      for (final run in runs) {
+        final text = ((run as Map)['text'] as String? ?? '').trim();
+        if (text.isEmpty || text == '•') { pendingNum = null; continue; }
+        if (durationSeconds == 0 && durationRe.hasMatch(text)) {
+          final parts = text.split(':');
+          durationSeconds = parts.length == 3
+              ? (int.tryParse(parts[0]) ?? 0) * 3600 +
+                (int.tryParse(parts[1]) ?? 0) * 60 +
+                (int.tryParse(parts[2]) ?? 0)
+              : (int.tryParse(parts[0]) ?? 0) * 60 +
+                (int.tryParse(parts[1]) ?? 0);
+          pendingNum = null;
+        } else if (playsRe.hasMatch(text)) {
+          playCount = pendingNum != null ? '$pendingNum $text'.trim() : text;
+          pendingNum = null;
+        } else if (shortNumRe.hasMatch(text)) {
+          pendingNum = text;
+        } else {
+          if (artist == null && run['navigationEndpoint'] != null) {
+            artist = text;
+          } else {
+            artist ??= text;
+          }
+          pendingNum = null;
+        }
+      }
+      pendingNum = null;
+    }
+
     return Song(
       id: videoId,
       title: title,
@@ -236,7 +338,8 @@ class HomeService {
       album: '',
       albumId: '',
       thumbnailUrl: thumb,
-      durationSeconds: 0,
+      durationSeconds: durationSeconds,
+      playCount: playCount,
     );
   }
 

@@ -3,7 +3,13 @@
 package com.offmusic.offmusic
 
 import android.app.PendingIntent
+import android.net.Uri
+import java.io.File
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -29,20 +35,51 @@ import com.google.common.util.concurrent.ListenableFuture
  * MediaLibraryService that drives both the standard media notification and
  * Android Auto's browse tree.
  *
+ * ── Pause / resume policy ─────────────────────────────────────────────────
+ *
+ * Bluetooth / headphone disconnect:
+ *   ExoPlayer handles this natively via setHandleAudioBecomingNoisy(true).
+ *   When audio output becomes "noisy" (BT A2DP removed, headphones unplugged,
+ *   Android Auto BT session ends), ExoPlayer pauses itself. No custom
+ *   AudioDeviceCallback is needed — that approach was too broad and fired for
+ *   unrelated device changes (BT watches, temporary routing glitches), causing
+ *   spurious pauses and the "resume button does nothing" bug.
+ *
+ * Android Auto session disconnect (USB / WiFi projection):
+ *   For Auto connections that don't go through BT A2DP (USB cable, WiFi
+ *   projection), AUDIO_BECOMING_NOISY may not fire. BrowseCallback.onDisconnected
+ *   handles this: it records the disconnect time and immediately pauses.
+ *
+ * Android Auto auto-resume on connect:
+ *   Allowed only when AutoDataStore.autoPlayOnConnect is enabled AND at least
+ *   PlayerStateStore.RESUME_COOLDOWN_MS (30 s) have elapsed since the last
+ *   disconnect. The 30 s window covers the full Auto multi-cycle disconnect
+ *   handshake (~8-10 s of rapid onDisconnected / onConnect cycles) so those
+ *   reconnects are never mistaken for a fresh session.
+ *
  * Browse tree:
  *   root → [Home, Quick Picks, Playlists, Liked Songs]
- *   Home → [first-5 quick picks | playlists (folders) | categories (stations)]
+ *   Home → [first-10 quick picks | playlists (folders) | categories (stations)]
  *   Quick Picks → all quick pick songs
  *   Playlists   → user playlists (folders) → songs
  *   Liked Songs → liked songs
- *
- * Lyrics: a CommandButton on the player screen toggles lyrics on/off.
- * When on, OffmusicPlayer.positionTicker updates ExoPlayer's subtitle field
- * with the current synced lyric line from AutoDataStore.lyricsWithTimestamps.
  */
 class OffmusicService : MediaLibraryService() {
 
     private var session: MediaLibrarySession? = null
+    private var browseCallback: BrowseCallback? = null
+
+    // Logging-only receiver for AUDIO_BECOMING_NOISY — ExoPlayer handles the
+    // actual pause; we just record when the event fires so we can correlate it
+    // with player state changes in the debug log.
+    private val noisyLogReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                val player = sharedPlayer?.exoPlayer
+                AppLogger.w("Service", "AUDIO_BECOMING_NOISY received | isPlaying=${player?.isPlaying} state=${player?.playbackState} → ExoPlayer will auto-pause")
+            }
+        }
+    }
 
     companion object {
         @Volatile var sharedPlayer:  OffmusicPlayer?      = null
@@ -63,24 +100,25 @@ class OffmusicService : MediaLibraryService() {
         const val CMD_TOGGLE_LYRICS = "com.offmusic.offmusic.TOGGLE_LYRICS"
 
         // Content-style hint constants (Android Auto browse UI)
-        // https://developer.android.com/training/cars/media#default-content-style
         const val HINT_PLAYABLE  = "android.media.browse.CONTENT_STYLE_PLAYABLE_HINT"
         const val HINT_BROWSABLE = "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT"
         const val HINT_GROUP     = "android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT"
-        const val STYLE_LIST     = 1   // tall list row (songs, liked)
-        const val STYLE_GRID     = 2   // square tile (playlists, categories)
+        const val STYLE_LIST     = 1
+        const val STYLE_GRID     = 2
     }
 
     override fun onCreate() {
         super.onCreate()
+        AppLogger.i("Service", "onCreate()")
+        @Suppress("UnspecifiedRegisterReceiverFlag")
+        registerReceiver(noisyLogReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         tryCreateSession()
     }
 
     /**
      * Called every time startService() is invoked — including when PlayerBridge
      * sets sharedPlayer and starts the service after Android Auto already started
-     * it (service was already running, onCreate skipped). Creates the session if
-     * it hasn't been created yet.
+     * it (service was running, onCreate skipped). Creates the session if needed.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
@@ -90,28 +128,25 @@ class OffmusicService : MediaLibraryService() {
 
     private fun tryCreateSession() {
         if (session != null) return
-        // Android Auto can start the service before Flutter creates PlayerBridge.
-        // Create a player here so the session is always available for Auto.
-        if (sharedPlayer == null) {
-            sharedPlayer = OffmusicPlayer(applicationContext)
-        }
+        if (sharedPlayer == null) sharedPlayer = OffmusicPlayer(applicationContext)
         val player = sharedPlayer ?: return
+
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider(this)
                 .also { it.setSmallIcon(R.drawable.ic_notif_music) }
         )
         val activityIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val sessionActivity = if (activityIntent != null) {
-            PendingIntent.getActivity(this, 0, activityIntent,
+        val sessionActivity = activityIntent?.let {
+            PendingIntent.getActivity(this, 0, it,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        } else null
-        val builder = MediaLibrarySession.Builder(this, player.routingPlayer, BrowseCallback())
+        }
+        val cb = BrowseCallback()
+        browseCallback = cb
+        val builder = MediaLibrarySession.Builder(this, player.routingPlayer, cb)
             .setId("offmusic")
         if (sessionActivity != null) builder.setSessionActivity(sessionActivity)
         session = builder.build()
         sharedSession = session
-        // Register with the base class so Media3 manages the phone-side
-        // media notification. Without this call no notification is shown.
         session?.let { addSession(it) }
     }
 
@@ -126,6 +161,8 @@ class OffmusicService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        AppLogger.i("Service", "onDestroy()")
+        try { unregisterReceiver(noisyLogReceiver) } catch (_: Exception) {}
         sharedSession = null
         session?.release()
         session = null
@@ -145,18 +182,100 @@ class OffmusicService : MediaLibraryService() {
         )
     }
 
+    // ── Auto resume ────────────────────────────────────────────────────────
+
+    /**
+     * Called on the main thread when Android Auto connects and auto-play is
+     * permitted by [PlayerStateStore.shouldAutoResumeOnAutoConnect].
+     *
+     * Resumes if ExoPlayer has a media item loaded and ready. If idle but
+     * Quick Picks are available, starts the first one.
+     */
+    private fun resumeForAuto() {
+        val player = sharedPlayer ?: run {
+            AppLogger.e("Service", "resumeForAuto() — sharedPlayer is null, cannot resume")
+            return
+        }
+        val exo = player.exoPlayer
+        val stateName = when (exo.playbackState) {
+            Player.STATE_IDLE      -> "IDLE"
+            Player.STATE_BUFFERING -> "BUFFERING"
+            Player.STATE_READY     -> "READY"
+            Player.STATE_ENDED     -> "ENDED"
+            else                   -> "UNKNOWN"
+        }
+        AppLogger.i("Service", "resumeForAuto() | exoState=$stateName isPlaying=${exo.isPlaying} videoId=${PlayerStateStore.videoId.take(11)}")
+        when (exo.playbackState) {
+            Player.STATE_READY     -> if (!exo.isPlaying) { AppLogger.i("Service", "resumeForAuto() → play()"); exo.play() }
+            Player.STATE_BUFFERING -> { AppLogger.i("Service", "resumeForAuto() → play() (buffering)"); exo.play() }
+            Player.STATE_IDLE -> {
+                val lastId = PlayerStateStore.videoId
+                if (lastId.isNotBlank()) {
+                    // Prefer resuming the song that was actually playing before IDLE.
+                    // Search known collections so we can also restore the queue.
+                    val found = findSongWithQueue(lastId)
+                    if (found != null) {
+                        val (song, songs, idx) = found
+                        val src = if (song.cachedAudioPath != null) "cache" else "stream"
+                        AppLogger.i("Service", "resumeForAuto() STATE_IDLE → resuming last song ($src): ${lastId.take(11)} ${song.title} (idx=$idx in collection of ${songs.size})")
+                        player.play(song.id, filePath = song.cachedAudioPath, title = song.title, artist = song.artist, thumbnailUrl = song.thumbnailUrl)
+                        player.sendAutoQueue(songs, idx)
+                    } else {
+                        // Song not in any known collection (e.g. came from phone queue); play with stored metadata.
+                        val cachedPath = PlayerStateStore.cachedAudioPath
+                        val src = if (cachedPath != null) "cache" else "stream"
+                        AppLogger.i("Service", "resumeForAuto() STATE_IDLE → resuming last song (no collection, $src): ${lastId.take(11)} ${PlayerStateStore.title}")
+                        player.play(lastId, filePath = cachedPath, title = PlayerStateStore.title, artist = PlayerStateStore.artist, thumbnailUrl = PlayerStateStore.thumbnailUrl)
+                    }
+                } else if (AutoDataStore.quickPicks.isNotEmpty()) {
+                    val song = AutoDataStore.quickPicks[0]
+                    val src = if (song.cachedAudioPath != null) "cache" else "stream"
+                    AppLogger.i("Service", "resumeForAuto() STATE_IDLE → no last song, starting first quick pick ($src): ${song.id.take(11)} ${song.title}")
+                    player.play(song.id, filePath = song.cachedAudioPath, title = song.title, artist = song.artist, thumbnailUrl = song.thumbnailUrl)
+                    player.sendAutoQueue(AutoDataStore.quickPicks, 0)
+                } else {
+                    AppLogger.w("Service", "resumeForAuto() STATE_IDLE — no last song or quick picks available")
+                }
+            }
+            else -> AppLogger.w("Service", "resumeForAuto() — STATE_ENDED, not resuming")
+        }
+    }
+
+    /**
+     * Finds [videoId] in all known collections and returns the song, its
+     * collection, and its index so callers can restore the queue correctly.
+     */
+    private fun findSongWithQueue(videoId: String): Triple<AutoDataStore.AutoSong, List<AutoDataStore.AutoSong>, Int>? {
+        AutoDataStore.quickPicks.indexOfFirst { it.id == videoId }.let { idx ->
+            if (idx >= 0) return Triple(AutoDataStore.quickPicks[idx], AutoDataStore.quickPicks, idx)
+        }
+        AutoDataStore.likedSongs.indexOfFirst { it.id == videoId }.let { idx ->
+            if (idx >= 0) return Triple(AutoDataStore.likedSongs[idx], AutoDataStore.likedSongs, idx)
+        }
+        for (pl in AutoDataStore.playlists) {
+            pl.songs.indexOfFirst { it.id == videoId }.let { idx ->
+                if (idx >= 0) return Triple(pl.songs[idx], pl.songs, idx)
+            }
+        }
+        for (cat in AutoDataStore.categories) {
+            cat.songs.indexOfFirst { it.id == videoId }.let { idx ->
+                if (idx >= 0) return Triple(cat.songs[idx], cat.songs, idx)
+            }
+        }
+        return null
+    }
+
     // ── Browse Callback ────────────────────────────────────────────────────
 
     inner class BrowseCallback : MediaLibrarySession.Callback {
 
-        // Debounce disconnect: cancel pending pause if Auto reconnects quickly
-        // (screen wake, brief BT blip) to avoid spurious random stops.
-        private var disconnectRunnable: Runnable? = null
-        private val disconnectHandler = Handler(Looper.getMainLooper())
+        // Main-thread handler used only for posting resumeForAuto() from onConnect.
+        private val mainHandler = Handler(Looper.getMainLooper())
 
-        // Register the lyrics toggle command so Auto can use it.
-        // The lyrics button is pushed to Auto via setCustomLayout only when
-        // Auto connects, so the phone notification never shows the extra button.
+        // Timestamp of the most recent Auto onConnect — used to block Gearhead's
+        // automatic PLAY command that it sends within milliseconds of connecting.
+        @Volatile private var lastAutoConnectMs: Long = 0L
+
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -166,16 +285,86 @@ class OffmusicService : MediaLibraryService() {
                 .add(SessionCommand(CMD_TOGGLE_LYRICS, Bundle.EMPTY))
                 .build()
             if (isAutoController(controller)) {
-                // Cancel any pending disconnect-pause (transient reconnect)
-                disconnectRunnable?.let { disconnectHandler.removeCallbacks(it) }
-                disconnectRunnable = null
-
+                lastAutoConnectMs = android.os.SystemClock.elapsedRealtime()
+                val msSince = lastAutoConnectMs - PlayerStateStore.lastDisconnectMs
+                val shouldResume = PlayerStateStore.shouldAutoResumeOnAutoConnect()
+                AppLogger.i("Service", "Auto onConnect | pkg=${controller.packageName} | msSinceDisconnect=$msSince | hasDisconnected=${PlayerStateStore.hasDisconnectedThisSession} | shouldAutoResume=$shouldResume | autoPlayEnabled=${AutoDataStore.autoPlayOnConnect}")
                 session.setCustomLayout(lyricsLayout())
-                if (AutoDataStore.autoPlayOnConnect) {
-                    disconnectHandler.post { resumeForAuto() }
+                // Auto-resume only when enough time has elapsed since the last
+                // disconnect, confirming this is a fresh session — not a handshake
+                // reconnect during the Auto disconnect protocol (~8-10 s).
+                if (shouldResume) {
+                    AppLogger.i("Service", "Auto onConnect → posting resumeForAuto()")
+                    mainHandler.post { resumeForAuto() }
+                } else {
+                    AppLogger.i("Service", "Auto onConnect → auto-resume blocked (within cooldown or autoplay disabled)")
                 }
+            } else {
+                AppLogger.d("Service", "Non-Auto onConnect | pkg=${controller.packageName}")
             }
             return MediaSession.ConnectionResult.accept(commands, result.availablePlayerCommands)
+        }
+
+        override fun onDisconnected(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ) {
+            if (isAutoController(controller)) {
+                val player = sharedPlayer?.exoPlayer
+                AppLogger.w("Service", "Auto onDisconnected | pkg=${controller.packageName} | isPlaying=${player?.isPlaying} | state=${player?.playbackState} | videoId=${PlayerStateStore.videoId.take(11)}")
+                // Record disconnect time for the cooldown gate in onConnect.
+                PlayerStateStore.onDisconnect()
+                AppLogger.i("Service", "PlayerStateStore.onDisconnect() called → lastDisconnectMs=${PlayerStateStore.lastDisconnectMs}")
+                // Pause immediately. For BT Auto, ExoPlayer's
+                // setHandleAudioBecomingNoisy has already paused at BT A2DP removal.
+                // For USB / WiFi Auto, this is the authoritative pause.
+                // Calling pause() when already paused is a no-op.
+                AppLogger.i("Service", "Auto onDisconnected → calling sharedPlayer.pause()")
+                sharedPlayer?.pause()
+            } else {
+                AppLogger.d("Service", "Non-Auto onDisconnected | pkg=${controller.packageName}")
+            }
+        }
+
+        override fun onPlayerCommandRequest(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommand: Int,
+        ): Int {
+            val isAuto = isAutoController(controller)
+            // Log all commands from Auto (Gearhead) and any STOP command from anywhere.
+            if (isAuto || playerCommand == Player.COMMAND_STOP) {
+                val cmdName = when (playerCommand) {
+                    Player.COMMAND_PLAY_PAUSE               -> "PLAY_PAUSE"
+                    Player.COMMAND_STOP                     -> "STOP"
+                    Player.COMMAND_SEEK_TO_DEFAULT_POSITION -> "SEEK_TO_DEFAULT"
+                    Player.COMMAND_SET_MEDIA_ITEM           -> "SET_MEDIA_ITEM"
+                    Player.COMMAND_CHANGE_MEDIA_ITEMS       -> "CHANGE_MEDIA_ITEMS"
+                    Player.COMMAND_SEEK_TO_NEXT             -> "SEEK_TO_NEXT"
+                    Player.COMMAND_SEEK_TO_PREVIOUS         -> "SEEK_TO_PREVIOUS"
+                    Player.COMMAND_PREPARE                  -> "PREPARE"
+                    else -> "CMD($playerCommand)"
+                }
+                AppLogger.d("Service", "playerCommandRequest pkg=${controller.packageName} cmd=$cmdName | state=${sharedPlayer?.exoPlayer?.playbackState} isPlaying=${sharedPlayer?.exoPlayer?.isPlaying}")
+            }
+            // Block Gearhead's automatic PLAY command sent on (re)connect.
+            // Gearhead fires PLAY within milliseconds of connecting — user-initiated
+            // play from the car's screen happens at least several seconds later.
+            //   • Fresh session (no prior disconnect): block for 3 s to absorb the
+            //     initial PLAY burst that would otherwise toggle music off.
+            //   • After a real disconnect: Gearhead retries up to ~5 s after connect,
+            //     so block for 8 s to absorb all retries.
+            // This is a secondary guard — the primary guard is handleAudioFocus=false
+            // in ExoPlayer which prevents audio focus gain from auto-resuming.
+            if (isAuto && playerCommand == Player.COMMAND_PLAY_PAUSE) {
+                val msSinceConnect = android.os.SystemClock.elapsedRealtime() - lastAutoConnectMs
+                val blockWindow = if (PlayerStateStore.hasDisconnectedThisSession) 8_000L else 3_000L
+                if (msSinceConnect < blockWindow) {
+                    AppLogger.w("Service", "Blocking auto-PLAY from Gearhead ${msSinceConnect}ms after connect (hasDisconnected=${PlayerStateStore.hasDisconnectedThisSession} window=${blockWindow}ms)")
+                    return SessionResult.RESULT_ERROR_PERMISSION_DENIED
+                }
+            }
+            return super.onPlayerCommandRequest(session, controller, playerCommand)
         }
 
         override fun onCustomCommand(
@@ -187,14 +376,8 @@ class OffmusicService : MediaLibraryService() {
             if (customCommand.customAction == CMD_TOGGLE_LYRICS) {
                 val wasShowing = AutoDataStore.showAutoLyrics
                 AutoDataStore.showAutoLyrics = !wasShowing
-                if (wasShowing) {
-                    // Turning off: clear the subtitle field once
-                    sharedPlayer?.clearSubtitle()
-                }
+                if (wasShowing) sharedPlayer?.clearSubtitle()
                 sharedPlayer?.resetLyricTracking()
-                // Refresh the lyrics button label for Auto (setCustomLayout is
-                // safe to call here — the phone notification ignores custom layout
-                // because it was never set at session init time)
                 if (sharedSession?.connectedControllers?.any { isAutoController(it) } == true) {
                     sharedSession?.setCustomLayout(lyricsLayout())
                 }
@@ -231,8 +414,8 @@ class OffmusicService : MediaLibraryService() {
          * with only a mediaId and no URI. We look the song up in AutoDataStore
          * and return it with the video-ID URI that ResolvingDataSource handles.
          *
-         * For category items we expand to the full song list so ExoPlayer
-         * gets a proper queue.
+         * For category / shuffle items we expand to the full song list so
+         * ExoPlayer gets a proper queue.
          */
         override fun onSetMediaItems(
             mediaSession: MediaSession,
@@ -243,7 +426,7 @@ class OffmusicService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val firstId = mediaItems.firstOrNull()?.mediaId ?: ""
 
-            // Shuffle playlist: shuffle all songs in the playlist
+            // Shuffle playlist
             if (firstId.startsWith(PREFIX_SHUFFLE)) {
                 val plId = firstId.removePrefix(PREFIX_SHUFFLE)
                 val pl = AutoDataStore.playlists.find { it.id == plId }
@@ -270,8 +453,7 @@ class OffmusicService : MediaLibraryService() {
                 }
             }
 
-            // Single song: expand to its full collection so Auto shows the whole
-            // queue and Flutter gets the right song list immediately.
+            // Single song: expand to its full collection queue
             if (mediaItems.size == 1) {
                 val songId = firstId.removePrefix(PREFIX_SONG)
 
@@ -319,20 +501,6 @@ class OffmusicService : MediaLibraryService() {
         ): ListenableFuture<List<MediaItem>> =
             Futures.immediateFuture(mediaItems.map { resolveItem(it) })
 
-        override fun onDisconnected(
-            session: MediaSession,
-            controller: MediaSession.ControllerInfo,
-        ) {
-            if (isAutoController(controller)) {
-                // Wait 2 s before pausing — if Auto reconnects within that window
-                // (transient BT drop, screen wake) the runnable is cancelled in
-                // onConnect and music keeps playing uninterrupted.
-                val r = Runnable { sharedPlayer?.pause() }
-                disconnectRunnable = r
-                disconnectHandler.postDelayed(r, 2000)
-            }
-        }
-
         private fun isAutoController(controller: MediaSession.ControllerInfo): Boolean {
             val pkg = controller.packageName
             return pkg == "com.google.android.projection.gearhead" ||
@@ -341,39 +509,8 @@ class OffmusicService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Called on the main thread when Android Auto connects with auto-play enabled.
-     * Resumes playback if ExoPlayer already has a media item loaded (e.g. the user
-     * was listening before getting in the car). If the player has no media but
-     * Quick Picks are available, starts the first one.
-     */
-    private fun resumeForAuto() {
-        val player = sharedPlayer ?: return
-        val exo = player.exoPlayer
-        when {
-            // Track already loaded and paused — just resume, never re-prepare
-            // (prepare() reloads the stream and interrupts active playback)
-            exo.playbackState == Player.STATE_READY && !exo.isPlaying -> exo.play()
-            // Nothing loaded yet — start the first Quick Pick
-            exo.mediaItemCount == 0 && AutoDataStore.quickPicks.isNotEmpty() -> {
-                val song = AutoDataStore.quickPicks[0]
-                player.play(song.id, title = song.title, artist = song.artist,
-                    thumbnailUrl = song.thumbnailUrl)
-                player.sendAutoQueue(AutoDataStore.quickPicks, 0)
-            }
-            // Already playing, buffering, or ended — do nothing
-        }
-    }
-
     // ── URI resolution ─────────────────────────────────────────────────────
 
-    /**
-     * If [item] already has a URI, return it unchanged.
-     * Otherwise look it up in AutoDataStore by mediaId and return the full item.
-     * Fallback: if not in AutoDataStore (e.g. Flutter hasn't pushed data yet),
-     * use the stripped mediaId directly as a video ID URI so ResolvingDataSource
-     * can still resolve the stream.
-     */
     private fun resolveItem(item: MediaItem): MediaItem {
         if (item.localConfiguration?.uri != null) return item
         val songId = item.mediaId.removePrefix(PREFIX_SONG)
@@ -381,8 +518,6 @@ class OffmusicService : MediaLibraryService() {
         return if (song != null) {
             buildSongItem(song)
         } else {
-            // Not in store yet — treat the ID as a raw video ID URI and let
-            // ResolvingDataSource handle it (same path as Flutter-initiated play).
             item.buildUpon().setUri(songId.toUri()).build()
         }
     }
@@ -402,23 +537,12 @@ class OffmusicService : MediaLibraryService() {
             buildFolder(NODE_PLAYLISTS, "Playlists"),
             buildFolder(NODE_LIKED,     "Liked Songs"),
         )
-
         parentId == NODE_HOME      -> buildHomeChildren()
-
-        // Quick Picks tab — all songs as list rows
-        parentId == NODE_QUICK     ->
-            AutoDataStore.quickPicks.map { buildSongItem(it) }
-
-        // Liked Songs tab — list rows
-        parentId == NODE_LIKED     ->
-            AutoDataStore.likedSongs.map { buildSongItem(it) }
-
-        // Playlists tab — square grid tiles
-        parentId == NODE_PLAYLISTS ->
-            AutoDataStore.playlists.map { pl ->
-                buildFolder(PREFIX_PLAYLIST + pl.id, pl.name, style = STYLE_GRID)
-            }
-
+        parentId == NODE_QUICK     -> AutoDataStore.quickPicks.map { buildSongItem(it) }
+        parentId == NODE_LIKED     -> AutoDataStore.likedSongs.map { buildSongItem(it) }
+        parentId == NODE_PLAYLISTS -> AutoDataStore.playlists.map { pl ->
+            buildFolder(PREFIX_PLAYLIST + pl.id, pl.name, style = STYLE_GRID)
+        }
         parentId.startsWith(PREFIX_PLAYLIST) -> {
             val plId = parentId.removePrefix(PREFIX_PLAYLIST)
             val pl = AutoDataStore.playlists.find { it.id == plId }
@@ -426,30 +550,14 @@ class OffmusicService : MediaLibraryService() {
                 listOf(buildShuffleItem(plId)) + pl.songs.map { buildSongItem(it) }
             } else emptyList()
         }
-
         else -> emptyList()
     }
 
-    /**
-     * Home page — three visually distinct sections separated by group-title
-     * headers, matching the main app's layout:
-     *
-     *   [Quick Picks]   → list rows (songs)
-     *   [Your Playlists] → square grid tiles (playlist folders)
-     *   [Browse by Category] → square grid tiles (genre stations)
-     */
     private fun buildHomeChildren(): List<MediaItem> {
         val items = mutableListOf<MediaItem>()
-
-        // ── Section 1: Quick Picks (list style, first 10 songs) ───────────
         AutoDataStore.quickPicks.take(10).forEachIndexed { i, song ->
-            items += buildSongItem(
-                song,
-                sectionTitle = if (i == 0) "Quick Picks" else null,
-            )
+            items += buildSongItem(song, sectionTitle = if (i == 0) "Quick Picks" else null)
         }
-
-        // ── Section 2: Your Playlists (grid tiles) ────────────────────────
         if (AutoDataStore.playlists.isNotEmpty()) {
             AutoDataStore.playlists.forEachIndexed { i, pl ->
                 items += buildFolder(
@@ -460,17 +568,12 @@ class OffmusicService : MediaLibraryService() {
                 )
             }
         }
-
-        // ── Section 3: Browse by Category (grid tiles / genre stations) ───
         if (AutoDataStore.categories.isNotEmpty()) {
             AutoDataStore.categories.forEachIndexed { i, cat ->
-                items += buildCategoryItem(
-                    cat,
-                    sectionTitle = if (i == 0) "Browse by Category" else null,
-                )
+                items += buildCategoryItem(cat,
+                    sectionTitle = if (i == 0) "Browse by Category" else null)
             }
         }
-
         return items
     }
 
@@ -507,10 +610,11 @@ class OffmusicService : MediaLibraryService() {
     private fun buildSongItem(
         song: AutoDataStore.AutoSong,
         sectionTitle: String? = null,
-    ): MediaItem =
-        MediaItem.Builder()
+    ): MediaItem {
+        val uri = song.cachedAudioPath?.let { Uri.fromFile(File(it)) } ?: song.id.toUri()
+        return MediaItem.Builder()
             .setMediaId(PREFIX_SONG + song.id)
-            .setUri(song.id.toUri()) // ResolvingDataSource converts video ID → stream URL
+            .setUri(uri)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(song.title)
@@ -522,8 +626,8 @@ class OffmusicService : MediaLibraryService() {
                     .build()
             )
             .build()
+    }
 
-    /** Category station — tapping plays all songs in the category. */
     private fun buildCategoryItem(
         cat: AutoDataStore.AutoCategory,
         sectionTitle: String? = null,
@@ -540,7 +644,6 @@ class OffmusicService : MediaLibraryService() {
             )
             .build()
 
-    /** Shuffle button shown at the top of a playlist's song list in Android Auto. */
     private fun buildShuffleItem(playlistId: String): MediaItem =
         MediaItem.Builder()
             .setMediaId(PREFIX_SHUFFLE + playlistId)

@@ -190,6 +190,14 @@ class LibraryProvider extends ChangeNotifier {
         .toList();
   }
 
+  /// Removes cached audio for songs not played in the last [days] days.
+  /// Returns the number of songs deleted.
+  Future<int> deleteOldDownloads(int days) async {
+    final count = await _db.deleteUnplayedSongs(days);
+    _refresh();
+    return count;
+  }
+
   Future<void> removeSongFromCache(String songId) async {
     final song = _db.getSong(songId);
     if (song == null || !song.isAvailableOffline) return;

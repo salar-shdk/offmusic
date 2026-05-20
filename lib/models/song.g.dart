@@ -30,13 +30,14 @@ class SongAdapter extends TypeAdapter<Song> {
       cachedAt: fields[10] as DateTime?,
       streamUrl: fields[11] as String?,
       streamUrlExpiry: fields[12] as DateTime?,
+      playCount: fields[13] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, Song obj) {
     writer
-      ..writeByte(13)
+      ..writeByte(14)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -62,7 +63,9 @@ class SongAdapter extends TypeAdapter<Song> {
       ..writeByte(11)
       ..write(obj.streamUrl)
       ..writeByte(12)
-      ..write(obj.streamUrlExpiry);
+      ..write(obj.streamUrlExpiry)
+      ..writeByte(13)
+      ..write(obj.playCount);
   }
 
   @override

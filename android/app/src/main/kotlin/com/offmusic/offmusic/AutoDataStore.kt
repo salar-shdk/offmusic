@@ -12,6 +12,7 @@ object AutoDataStore {
         val title: String,
         val artist: String,
         val thumbnailUrl: String,
+        val cachedAudioPath: String? = null,
     )
 
     data class AutoPlaylist(

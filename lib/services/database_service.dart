@@ -41,10 +41,27 @@ class DatabaseService {
   List<Song> getLikedSongs() =>
       _songs.values.where((s) => s.isLiked).toList();
 
-  List<Song> getCachedSongs() =>
-      _songs.values.where((s) => s.isAvailableOffline).toList();
+  List<Song> getCachedSongs() => _songs.values
+      .where((s) => s.isAvailableOffline)
+      .toList()
+    ..sort((a, b) => (b.cachedAt ?? DateTime(0)).compareTo(a.cachedAt ?? DateTime(0)));
 
-  Future<void> saveSong(Song song) => _songs.put(song.id, song);
+  Future<void> saveSong(Song song) async {
+    // If the incoming song has richer data (duration, play count) than the
+    // stored record, merge it in so the extra info is visible everywhere.
+    final existing = _songs.get(song.id);
+    if (existing != null) {
+      if (song.durationSeconds > 0 && existing.durationSeconds == 0) {
+        existing.durationSeconds = song.durationSeconds;
+      }
+      if (song.playCount != null && existing.playCount == null) {
+        existing.playCount = song.playCount;
+      }
+      await existing.save();
+      // Also persist the full incoming record to pick up any other field changes.
+    }
+    await _songs.put(song.id, song);
+  }
 
   Future<void> toggleSongLike(String id) async {
     final song = _songs.get(id);
@@ -105,6 +122,15 @@ class DatabaseService {
   List<String> getMostPlayedSongIds({int limit = 5}) {
     final entries = _playCounts.keys
         .map((k) => MapEntry(k as String, _playCounts.get(k) ?? 0))
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return entries.take(limit).map((e) => e.key).toList();
+  }
+
+  /// Returns song IDs sorted by most recently played.
+  List<String> getRecentlyPlayedSongIds({int limit = 5}) {
+    final entries = _lastPlayed.keys
+        .map((k) => MapEntry(k as String, _lastPlayed.get(k) ?? 0))
         .toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     return entries.take(limit).map((e) => e.key).toList();

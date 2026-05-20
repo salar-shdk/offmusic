@@ -5,6 +5,9 @@ import 'package:share_plus/share_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../providers/library_provider.dart';
+import '../services/logger_service.dart';
+import 'all_songs_screen.dart';
+import 'log_viewer_screen.dart';
 
 const _kDayLabels = {
   null: 'Never',
@@ -91,10 +94,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.storage_rounded),
             title: const Text('Cache size'),
-            trailing: Text(_cacheSize,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.primary,
-                )),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_cacheSize,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                    )),
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white38, size: 18),
+              ],
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const AllSongsScreen(
+                  title: 'Downloads',
+                  isDownloads: true,
+                ),
+              ),
+            ),
           ),
           ListTile(
             leading: const Icon(Icons.delete_sweep_rounded),
@@ -159,6 +178,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Divider(),
           const _SectionTitle('Android Auto'),
           _AutoPlayAutoTile(),
+          const Divider(),
+          const _SectionTitle('Debug'),
+          ListTile(
+            leading: const Icon(Icons.bug_report_rounded),
+            title: const Text('View debug log'),
+            subtitle: const Text('Live player & Auto connect/disconnect events'),
+            trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white38, size: 18),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const LogViewerScreen()),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.share_rounded),
+            title: const Text('Share debug log'),
+            subtitle: const Text('Send log file for issue reporting'),
+            onTap: () async {
+              final path = await AppLog.getLogFilePath();
+              if (path == null) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Log file not found')),
+                  );
+                }
+                return;
+              }
+              await Share.shareXFiles(
+                [XFile(path)],
+                subject: 'offmusic debug log',
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline_rounded),
+            title: const Text('Clear debug log'),
+            onTap: () async {
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (_) => AlertDialog(
+                  title: const Text('Clear log?'),
+                  content: const Text('All log entries will be permanently deleted.'),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Clear'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirm == true) {
+                await AppLog.clear();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Log cleared')),
+                  );
+                }
+              }
+            },
+          ),
           const Divider(),
           const _SectionTitle('About'),
           const ListTile(

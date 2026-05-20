@@ -246,7 +246,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const ListTile(
             leading: Icon(Icons.info_outline_rounded),
             title: Text('offmusic'),
-            subtitle: Text('Version 1.3.0'),
+            subtitle: Text('Version 1.4.0'),
           ),
           ListTile(
             leading: const Icon(Icons.code_rounded),

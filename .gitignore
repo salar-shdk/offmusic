@@ -62,3 +62,6 @@ app.*.map.json
 
 # Downloaded helper binary (see windows/CMakeLists.txt)
 windows/tools/yt-dlp.exe
+
+# Installer build output
+installer-out/

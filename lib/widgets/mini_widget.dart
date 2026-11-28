@@ -1,0 +1,344 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:window_manager/window_manager.dart';
+import '../providers/player_provider.dart';
+import '../services/audio_service.dart' as audio show RepeatMode;
+import '../services/desktop_integration.dart';
+
+/// Desktop mini widget: a small frameless, always-on-top card showing the
+/// current song and basic controls. Drag anywhere to move it, double-click to
+/// switch between the compact / wide / square layouts.
+class MiniWidget extends StatefulWidget {
+  final DesktopIntegration desktop;
+  const MiniWidget({super.key, required this.desktop});
+
+  @override
+  State<MiniWidget> createState() => _MiniWidgetState();
+}
+
+class _MiniWidgetState extends State<MiniWidget> {
+  bool _hover = false;
+  bool _dragging = false;
+  double _dragValue = 0;
+
+  static String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerProvider>();
+    final desktop = widget.desktop;
+    final song = player.currentSong;
+    final layout = desktop.miniSize;
+
+    final (Color bg, Color fg) = switch (desktop.style) {
+      MiniStyle.dark => (const Color(0xCC000000), Colors.white),
+      MiniStyle.light => (const Color(0xCCFFFFFF), const Color(0xFF111111)),
+      MiniStyle.glass => (const Color(0x33000000), Colors.white),
+    };
+    final shadows = desktop.style == MiniStyle.glass
+        ? const [Shadow(blurRadius: 6, color: Color(0x99000000))]
+        : null;
+    final dim = fg.withValues(alpha: 0.7);
+    final accent = Theme.of(context).colorScheme.primary;
+
+    final progress = player.duration.inMilliseconds == 0
+        ? 0.0
+        : (player.position.inMilliseconds / player.duration.inMilliseconds)
+              .clamp(0.0, 1.0);
+
+    Widget iconBtn(
+      IconData icon,
+      VoidCallback? onTap, {
+      double size = 24,
+      Color? color,
+      String? tip,
+    }) => IconButton(
+      tooltip: tip,
+      onPressed: onTap,
+      iconSize: size,
+      color: color ?? fg,
+      visualDensity: VisualDensity.compact,
+      icon: Icon(icon, shadows: shadows),
+    );
+
+    Widget art(double s, double radius) => ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: Container(
+        width: s,
+        height: s,
+        color: Colors.white12,
+        child: song == null
+            ? Icon(Icons.music_note_rounded, color: dim)
+            : CachedNetworkImage(
+                imageUrl: song.thumbnailUrl,
+                fit: BoxFit.cover,
+                errorWidget: (_, __, ___) =>
+                    Icon(Icons.music_note_rounded, color: dim),
+              ),
+      ),
+    );
+
+    Widget texts({
+      required double titleSize,
+      bool album = true,
+      int lines = 2,
+      CrossAxisAlignment align = CrossAxisAlignment.start,
+    }) {
+      final ta = align == CrossAxisAlignment.center
+          ? TextAlign.center
+          : TextAlign.start;
+      return Column(
+        crossAxisAlignment: align,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            song?.title ?? 'Nothing playing',
+            maxLines: lines,
+            textAlign: ta,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fg,
+              fontSize: titleSize,
+              fontWeight: FontWeight.w700,
+              shadows: shadows,
+            ),
+          ),
+          Text(
+            song?.artist ?? 'offmusic',
+            maxLines: 1,
+            textAlign: ta,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: dim,
+              fontSize: titleSize - 3,
+              shadows: shadows,
+            ),
+          ),
+          if (album && song != null && song.album.isNotEmpty)
+            Text(
+              song.album,
+              maxLines: 1,
+              textAlign: ta,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: dim,
+                fontSize: titleSize - 5,
+                shadows: shadows,
+              ),
+            ),
+        ],
+      );
+    }
+
+    Widget progressRow() => Row(
+      children: [
+        Text(
+          _fmt(player.position),
+          style: TextStyle(color: dim, fontSize: 11, shadows: shadows),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 4,
+              activeTrackColor: fg,
+              inactiveTrackColor: fg.withValues(alpha: 0.25),
+              thumbColor: fg,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 0),
+              overlayShape: SliderComponentShape.noOverlay,
+            ),
+            child: Slider(
+              value: _dragging ? _dragValue : progress,
+              onChanged: (v) => setState(() {
+                _dragging = true;
+                _dragValue = v;
+              }),
+              onChangeEnd: (v) {
+                setState(() => _dragging = false);
+                player.seek(
+                  Duration(
+                    milliseconds: (v * player.duration.inMilliseconds).round(),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        Text(
+          _fmt(player.duration),
+          style: TextStyle(color: dim, fontSize: 11, shadows: shadows),
+        ),
+      ],
+    );
+
+    Widget controls({bool extras = true, double main = 38}) => Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        if (extras)
+          iconBtn(
+            player.repeatMode == audio.RepeatMode.one
+                ? Icons.repeat_one_rounded
+                : Icons.repeat_rounded,
+            player.cycleRepeat,
+            size: 22,
+            color: player.repeatMode == audio.RepeatMode.none ? dim : accent,
+          ),
+        iconBtn(
+          Icons.skip_previous_rounded,
+          player.skipPrevious,
+          size: main * 0.8,
+        ),
+        iconBtn(
+          player.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          player.togglePlay,
+          size: main,
+        ),
+        iconBtn(Icons.skip_next_rounded, player.skipNext, size: main * 0.8),
+        if (extras)
+          iconBtn(
+            Icons.shuffle_rounded,
+            player.toggleShuffle,
+            size: 22,
+            color: player.shuffle ? accent : dim,
+          ),
+      ],
+    );
+
+    final Widget body;
+    final double radius;
+    switch (layout) {
+      case MiniSize.compact:
+        radius = 48;
+        body = Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 10, 0),
+          child: Row(
+            children: [
+              art(64, 14),
+              const SizedBox(width: 14),
+              Expanded(child: texts(titleSize: 16, album: false, lines: 1)),
+              iconBtn(
+                Icons.skip_previous_rounded,
+                player.skipPrevious,
+                size: 24,
+              ),
+              iconBtn(
+                player.isPlaying
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                player.togglePlay,
+                size: 32,
+              ),
+              iconBtn(Icons.skip_next_rounded, player.skipNext, size: 24),
+            ],
+          ),
+        );
+      case MiniSize.wide:
+        radius = 18;
+        body = Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                children: [
+                  art(96, 12),
+                  const SizedBox(width: 16),
+                  Expanded(child: texts(titleSize: 20)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              progressRow(),
+              controls(),
+            ],
+          ),
+        );
+      case MiniSize.square:
+        radius = 28;
+        body = Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
+          child: Column(
+            children: [
+              Expanded(
+                child: Center(
+                  child: AspectRatio(aspectRatio: 1, child: art(400, 18)),
+                ),
+              ),
+              const SizedBox(height: 12),
+              texts(
+                titleSize: 18,
+                album: false,
+                lines: 1,
+                align: CrossAxisAlignment.center,
+              ),
+              const SizedBox(height: 6),
+              progressRow(),
+              controls(extras: false, main: 38),
+            ],
+          ),
+        );
+    }
+
+    return Material(
+      type: MaterialType.transparency,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onDoubleTap: desktop.cycleSize,
+            onPanStart: (_) => windowManager.startDragging(),
+            child: Builder(
+              builder: (_) => Container(
+                color: bg,
+                child: Stack(
+                  children: [
+                    Positioned.fill(child: body),
+                    // Window actions, shown on hover only so the widget stays
+                    // clean. Compact keeps just the essentials.
+                    Positioned(
+                      top: layout == MiniSize.compact ? 2 : 6,
+                      right: layout == MiniSize.compact ? 14 : 6,
+                      child: AnimatedOpacity(
+                        opacity: _hover ? 1 : 0,
+                        duration: const Duration(milliseconds: 150),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            iconBtn(
+                              Icons.palette_outlined,
+                              desktop.cycleStyle,
+                              size: 16,
+                              tip: 'Change style',
+                            ),
+                            iconBtn(
+                              Icons.open_in_full_rounded,
+                              desktop.exitMini,
+                              size: 16,
+                              tip: 'Open full window',
+                            ),
+                            iconBtn(
+                              Icons.close_rounded,
+                              () => windowManager.close(),
+                              size: 16,
+                              tip: 'Close',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

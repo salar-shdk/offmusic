@@ -20,6 +20,9 @@ import 'screens/settings_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'widgets/layout.dart';
 import 'widgets/mini_player.dart';
+import 'widgets/mini_widget.dart';
+import 'widgets/desktop_title_bar.dart';
+import 'services/desktop_integration.dart';
 
 class OffMusicApp extends StatefulWidget {
   const OffMusicApp({super.key});
@@ -66,6 +69,10 @@ class _OffMusicAppState extends State<OffMusicApp> {
         ChangeNotifierProvider(
           create: (_) => PlayerProvider(_audioService, _lyrics, _db),
         ),
+        if (DesktopIntegration.supported)
+          ChangeNotifierProvider(
+            create: (c) => DesktopIntegration(c.read<PlayerProvider>()),
+          ),
         ChangeNotifierProvider(
           create: (_) => LibraryProvider(_db, _cache, _audioService),
         ),
@@ -89,10 +96,43 @@ class _OffMusicAppState extends State<OffMusicApp> {
             PointerDeviceKind.stylus,
           },
         ),
+        builder: DesktopIntegration.supported ? _desktopBuilder : null,
         home: const _RootScaffold(),
       ),
     );
   }
+}
+
+/// Desktop chrome around the navigator, so the title bar stays above every
+/// pushed screen (e.g. Now Playing) and the mini widget replaces everything
+/// while keeping the navigator state alive underneath.
+Widget _desktopBuilder(BuildContext context, Widget? child) {
+  final desktop = context.read<DesktopIntegration>();
+  // The chrome sits outside the Navigator, so it needs its own Overlay
+  // (tooltips etc.).
+  return Overlay(
+    initialEntries: [
+      OverlayEntry(
+        builder: (context) => ListenableBuilder(
+          listenable: desktop,
+          builder: (context, _) => Stack(
+            children: [
+              Offstage(
+                offstage: desktop.mini,
+                child: Column(
+                  children: [
+                    DesktopTitleBar(desktop: desktop),
+                    Expanded(child: child ?? const SizedBox.shrink()),
+                  ],
+                ),
+              ),
+              if (desktop.mini) MiniWidget(desktop: desktop),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
 }
 
 class _RootScaffold extends StatefulWidget {
@@ -109,9 +149,15 @@ class _RootScaffoldState extends State<_RootScaffold> {
 
   late final List<Widget> _screens;
 
+  /// Desktop only: system media controls + mini widget window.
+  DesktopIntegration? _desktop;
+
   @override
   void initState() {
     super.initState();
+    if (DesktopIntegration.supported) {
+      _desktop = context.read<DesktopIntegration>();
+    }
     _screens = [
       const HomeScreen(),
       SearchScreen(externalFocusNode: _searchFocusNode),
@@ -201,8 +247,22 @@ class _RootScaffoldState extends State<_RootScaffold> {
               padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
               child: Text(
                 extended ? 'offmusic' : 'off',
-                style: theme.textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w800),
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            trailing: Expanded(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: IconButton(
+                    tooltip: 'Mini player',
+                    icon: const Icon(Icons.picture_in_picture_alt_rounded),
+                    onPressed: _desktop?.enterMini,
+                  ),
+                ),
               ),
             ),
             destinations: [
@@ -242,6 +302,10 @@ class _RootScaffoldState extends State<_RootScaffold> {
 
   @override
   Widget build(BuildContext context) {
+    return _buildMain(context);
+  }
+
+  Widget _buildMain(BuildContext context) {
     if (useDesktopLayout(context)) return _buildWide(context);
     return Scaffold(
       body: Column(

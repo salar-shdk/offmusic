@@ -80,7 +80,65 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
 
     if (song != null) _updateColor(song.thumbnailUrl);
 
-    final showLyrics = player.showLyrics;
+    final wide = MediaQuery.sizeOf(context).width >= 840;
+    // On wide screens lyrics sit beside the player instead of replacing the
+    // artwork, so the toggle is only needed on narrow ones.
+    final showLyrics = !wide && player.showLyrics;
+
+    final errorBanner = player.error == null
+        ? const SizedBox.shrink()
+        : Container(
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.red.withValues(alpha: 0.5)),
+            ),
+            child: Text(
+              player.error!,
+              style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          );
+
+    final artwork = _ArtworkSection(
+      song: song,
+      isPlaying: player.isPlaying,
+      controller: _artworkController,
+    );
+
+    // Everything below the artwork/lyrics area.
+    final controlsBlock = <Widget>[
+      if (!showLyrics) ...[
+        _SongInfo(
+          song: song,
+          isLiked: song != null && library.isSongLiked(song.id),
+          onLike: song != null ? () => library.toggleSongLike(song) : null,
+        ),
+        const SizedBox(height: 8),
+      ],
+      _ProgressBar(
+        position: player.position,
+        duration: player.duration,
+        isDragging: _isDragging,
+        dragValue: _dragValue,
+        onChanged: (v) => setState(() {
+          _isDragging = true;
+          _dragValue = v;
+        }),
+        onChangeEnd: (v) {
+          setState(() => _isDragging = false);
+          final ms = (v * player.duration.inMilliseconds).round();
+          player.seek(Duration(milliseconds: ms));
+        },
+      ),
+      _Controls(player: player),
+      const SizedBox(height: 8),
+      _QueueButton(player: player),
+      const SizedBox(height: 16),
+    ];
 
     return Scaffold(
       body: Container(
@@ -93,63 +151,49 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
               _TopBar(
                 onLyricsToggle: player.toggleShowLyrics,
                 showLyrics: showLyrics,
+                showLyricsButton: !wide,
                 song: song,
               ),
-              if (player.error != null)
-                Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.red.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.red.withValues(alpha: 0.5)),
-                  ),
-                  child: Text(
-                    player.error!,
-                    style: const TextStyle(color: Colors.redAccent, fontSize: 12),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
+              errorBanner,
               Expanded(
-                child: showLyrics
-                    ? const LyricsView()
-                    : _ArtworkSection(
-                        song: song,
-                        isPlaying: player.isPlaying,
-                        controller: _artworkController,
+                child: wide
+                    ? Row(
+                        children: [
+                          // Left: artwork + transport controls.
+                          Expanded(
+                            flex: 5,
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 560),
+                                child: Column(
+                                  children: [
+                                    Expanded(child: artwork),
+                                    ...controlsBlock,
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          // Right: lyrics.
+                          const Expanded(
+                            flex: 4,
+                            child: Padding(
+                              padding: EdgeInsets.only(right: 32, bottom: 16),
+                              child: LyricsView(),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          Expanded(
+                            child: showLyrics ? const LyricsView() : artwork,
+                          ),
+                          ...controlsBlock,
+                        ],
                       ),
               ),
-              if (!showLyrics) ...[
-                _SongInfo(
-                  song: song,
-                  isLiked: song != null && library.isSongLiked(song.id),
-                  onLike: song != null
-                      ? () => library.toggleSongLike(song)
-                      : null,
-                ),
-                const SizedBox(height: 8),
-              ],
-              _ProgressBar(
-                position: player.position,
-                duration: player.duration,
-                isDragging: _isDragging,
-                dragValue: _dragValue,
-                onChanged: (v) => setState(() {
-                  _isDragging = true;
-                  _dragValue = v;
-                }),
-                onChangeEnd: (v) {
-                  setState(() => _isDragging = false);
-                  final ms =
-                      (v * player.duration.inMilliseconds).round();
-                  player.seek(Duration(milliseconds: ms));
-                },
-              ),
-              _Controls(player: player),
-              const SizedBox(height: 8),
-              _QueueButton(player: player),
-              const SizedBox(height: 16),
             ],
           ),
         ),
@@ -161,11 +205,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
 class _TopBar extends StatelessWidget {
   final VoidCallback onLyricsToggle;
   final bool showLyrics;
+  final bool showLyricsButton;
   final Song? song;
 
   const _TopBar({
     required this.onLyricsToggle,
     required this.showLyrics,
+    required this.showLyricsButton,
     required this.song,
   });
 
@@ -227,7 +273,8 @@ class _TopBar extends StatelessWidget {
               onPressed: () => _showAddToPlaylist(context),
               color: Colors.white54,
             ),
-          IconButton(
+          if (showLyricsButton)
+            IconButton(
             icon: Icon(
               showLyrics ? Icons.music_note_rounded : Icons.lyrics_rounded,
               size: 22,

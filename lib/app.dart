@@ -1,3 +1,4 @@
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -18,6 +19,9 @@ import 'screens/library_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'widgets/mini_player.dart';
+
+/// Width at which the app switches to the desktop layout.
+const double kWideBreakpoint = 840;
 
 class OffMusicApp extends StatefulWidget {
   const OffMusicApp({super.key});
@@ -77,6 +81,15 @@ class _OffMusicAppState extends State<OffMusicApp> {
         title: 'offmusic',
         theme: AppTheme.dark,
         debugShowCheckedModeBanner: false,
+        // Desktop: let a mouse drag horizontal lists, like a finger does.
+        scrollBehavior: const MaterialScrollBehavior().copyWith(
+          dragDevices: {
+            PointerDeviceKind.touch,
+            PointerDeviceKind.mouse,
+            PointerDeviceKind.trackpad,
+            PointerDeviceKind.stylus,
+          },
+        ),
         home: const _RootScaffold(),
       ),
     );
@@ -117,7 +130,7 @@ class _RootScaffoldState extends State<_RootScaffold> {
     // Handle cold-start link (app opened via a shared link)
     _linkChannel.invokeMethod<String>('getInitialLink').then((url) {
       if (url != null) _handleLink(url);
-    });
+    }).catchError((_) {}); // no native link handler on desktop/web
   }
 
   Future<void> _handleLink(String? url) async {
@@ -164,8 +177,78 @@ class _RootScaffoldState extends State<_RootScaffold> {
     }
   }
 
+  static const _destinations = [
+    (Icons.home_outlined, Icons.home_rounded, 'Home'),
+    (Icons.search_outlined, Icons.search_rounded, 'Search'),
+    (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
+    (Icons.settings_outlined, Icons.settings_rounded, 'Settings'),
+  ];
+
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    if (width >= kWideBreakpoint) return _buildWide(context, width);
+    return _buildNarrow(context);
+  }
+
+  /// Desktop / tablet layout: side navigation, content capped to a readable
+  /// width, and the player bar spanning the bottom.
+  Widget _buildWide(BuildContext context, double width) {
+    final theme = Theme.of(context);
+    final extended = width >= 1100;
+    return Scaffold(
+      body: Row(
+        children: [
+          NavigationRail(
+            extended: extended,
+            minExtendedWidth: 200,
+            selectedIndex: _selectedIndex,
+            onDestinationSelected: _onNavTap,
+            labelType: extended ? null : NavigationRailLabelType.all,
+            leading: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
+              child: Text(
+                extended ? 'offmusic' : 'off',
+                style: theme.textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+            ),
+            destinations: [
+              for (final d in _destinations)
+                NavigationRailDestination(
+                  icon: Icon(d.$1),
+                  selectedIcon: Icon(d.$2),
+                  label: Text(d.$3),
+                ),
+            ],
+          ),
+          const VerticalDivider(width: 1, thickness: 1),
+          Expanded(
+            child: Column(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1200),
+                      child: IndexedStack(
+                        index: _selectedIndex,
+                        children: _screens,
+                      ),
+                    ),
+                  ),
+                ),
+                const MiniPlayer(),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNarrow(BuildContext context) {
     return Scaffold(
       body: Column(
         children: [
@@ -181,27 +264,13 @@ class _RootScaffoldState extends State<_RootScaffold> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
         onDestinationSelected: _onNavTap,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.search_outlined),
-            selectedIcon: Icon(Icons.search_rounded),
-            label: 'Search',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.library_music_outlined),
-            selectedIcon: Icon(Icons.library_music_rounded),
-            label: 'Library',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded),
-            label: 'Settings',
-          ),
+        destinations: [
+          for (final d in _destinations)
+            NavigationDestination(
+              icon: Icon(d.$1),
+              selectedIcon: Icon(d.$2),
+              label: d.$3,
+            ),
         ],
       ),
     );

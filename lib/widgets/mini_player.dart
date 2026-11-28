@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
+import '../models/song.dart';
 import '../providers/player_provider.dart';
 import '../screens/now_playing_screen.dart' show openNowPlaying;
 
@@ -14,10 +15,22 @@ class MiniPlayer extends StatelessWidget {
     if (song == null) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
+    final wide = MediaQuery.sizeOf(context).width >= 840;
+    return Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: wide ? 900 : double.infinity),
+        child: _buildBar(context, player, song, theme, wide),
+      ),
+    );
+  }
+
+  Widget _buildBar(BuildContext context, PlayerProvider player, Song song,
+      ThemeData theme, bool wide) {
     return GestureDetector(
       onTap: () => openNowPlaying(context),
       child: Container(
-        height: 64,
+        height: wide ? 72 : 64,
         margin: const EdgeInsets.only(left: 8, right: 8, top: 4),
         decoration: BoxDecoration(
           color: const Color(0xFF1E1E1E),

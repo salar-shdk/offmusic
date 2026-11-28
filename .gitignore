@@ -59,3 +59,6 @@ test_stream.py
 # ── Symbolication / obfuscation maps ──────────────────────────────────────────
 app.*.symbols
 app.*.map.json
+
+# Downloaded helper binary (see windows/CMakeLists.txt)
+windows/tools/yt-dlp.exe

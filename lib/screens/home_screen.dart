@@ -7,6 +7,7 @@ import '../providers/home_provider.dart';
 import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../widgets/section_header.dart';
+import '../widgets/scroll_row.dart';
 import 'category_screen.dart';
 import 'now_playing_screen.dart';
 import 'playlist_screen.dart';
@@ -26,13 +27,38 @@ const _kMoods = [
   _Mood('Pop', 'top pop hits', Color(0xFFE91E63), Icons.star_rounded),
   _Mood('Hip-Hop', 'hip hop rap hits', Color(0xFF9C27B0), Icons.mic_rounded),
   _Mood('R&B', 'r&b soul music', Color(0xFF3F51B5), Icons.favorite_rounded),
-  _Mood('Rock', 'rock music hits', Color(0xFFE53935), Icons.electric_bolt_rounded),
-  _Mood('Electronic', 'electronic edm dance', Color(0xFF00BCD4), Icons.graphic_eq_rounded),
-  _Mood('Chill', 'chill lofi relaxing music', Color(0xFF4CAF50), Icons.spa_rounded),
+  _Mood(
+    'Rock',
+    'rock music hits',
+    Color(0xFFE53935),
+    Icons.electric_bolt_rounded,
+  ),
+  _Mood(
+    'Electronic',
+    'electronic edm dance',
+    Color(0xFF00BCD4),
+    Icons.graphic_eq_rounded,
+  ),
+  _Mood(
+    'Chill',
+    'chill lofi relaxing music',
+    Color(0xFF4CAF50),
+    Icons.spa_rounded,
+  ),
   _Mood('Jazz', 'jazz music classics', Color(0xFFFF9800), Icons.piano_rounded),
   _Mood('K-Pop', 'kpop hits', Color(0xFFFF4081), Icons.auto_awesome_rounded),
-  _Mood('Latin', 'latin reggaeton hits', Color(0xFFFF6F00), Icons.celebration_rounded),
-  _Mood('Classical', 'classical orchestra music', Color(0xFF795548), Icons.music_note_rounded),
+  _Mood(
+    'Latin',
+    'latin reggaeton hits',
+    Color(0xFFFF6F00),
+    Icons.celebration_rounded,
+  ),
+  _Mood(
+    'Classical',
+    'classical orchestra music',
+    Color(0xFF795548),
+    Icons.music_note_rounded,
+  ),
 ];
 
 // ── Screen ────────────────────────────────────────────────────────────────────
@@ -124,12 +150,22 @@ class HomeScreen extends StatelessWidget {
                   playlists: library.playlists,
                   getPlaylistSongs: library.getPlaylistSongs,
                   onPlay: (songs) {
-                    player.playSong(songs.first, queue: songs, index: 0, playlistMode: true);
+                    player.playSong(
+                      songs.first,
+                      queue: songs,
+                      index: 0,
+                      playlistMode: true,
+                    );
                     openNowPlaying(context);
                   },
                   onShuffle: (songs) {
                     final shuffled = List<Song>.from(songs)..shuffle();
-                    player.playSong(shuffled.first, queue: shuffled, index: 0, playlistMode: true);
+                    player.playSong(
+                      shuffled.first,
+                      queue: shuffled,
+                      index: 0,
+                      playlistMode: true,
+                    );
                     openNowPlaying(context);
                   },
                 ),
@@ -146,10 +182,8 @@ class HomeScreen extends StatelessWidget {
                 onTap: (mood) => Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => CategoryScreen(
-                      title: mood.title,
-                      query: mood.query,
-                    ),
+                    builder: (_) =>
+                        CategoryScreen(title: mood.title, query: mood.query),
                   ),
                 ),
               ),
@@ -180,32 +214,32 @@ class _QuickPicksGrid extends StatelessWidget {
     // Group songs into columns of 2
     final columns = <List<Song>>[];
     for (var i = 0; i < songs.length; i += 2) {
-      columns.add([
-        songs[i],
-        if (i + 1 < songs.length) songs[i + 1],
-      ]);
+      columns.add([songs[i], if (i + 1 < songs.length) songs[i + 1]]);
     }
 
     return SizedBox(
       height: totalHeight,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: gap),
-        itemCount: columns.length,
-        separatorBuilder: (_, __) => const SizedBox(width: gap),
-        itemBuilder: (context, colIdx) {
-          final col = columns[colIdx];
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _QuickPickTile(song: col[0], width: tileW, height: tileH),
-              if (col.length > 1) ...[
-                const SizedBox(height: gap),
-                _QuickPickTile(song: col[1], width: tileW, height: tileH),
+      child: ScrollRow(
+        builder: (controller) => ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: gap),
+          itemCount: columns.length,
+          separatorBuilder: (_, __) => const SizedBox(width: gap),
+          itemBuilder: (context, colIdx) {
+            final col = columns[colIdx];
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _QuickPickTile(song: col[0], width: tileW, height: tileH),
+                if (col.length > 1) ...[
+                  const SizedBox(height: gap),
+                  _QuickPickTile(song: col[1], width: tileW, height: tileH),
+                ],
               ],
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -242,8 +276,11 @@ class _QuickPickTile extends StatelessWidget {
                 fit: BoxFit.cover,
                 errorWidget: (_, __, ___) => Container(
                   color: Colors.white10,
-                  child: const Icon(Icons.music_note_rounded,
-                      size: 20, color: Colors.white24),
+                  child: const Icon(
+                    Icons.music_note_rounded,
+                    size: 20,
+                    color: Colors.white24,
+                  ),
                 ),
               ),
               Container(
@@ -297,21 +334,24 @@ class _PlaylistsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 196,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: playlists.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 12),
-        itemBuilder: (context, i) {
-          final pl = playlists[i];
-          final songs = getPlaylistSongs(pl.id);
-          return _PlaylistCard(
-            playlist: pl,
-            songs: songs,
-            onPlay: songs.isEmpty ? null : () => onPlay(songs),
-            onShuffle: songs.isEmpty ? null : () => onShuffle(songs),
-          );
-        },
+      child: ScrollRow(
+        builder: (controller) => ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: playlists.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (context, i) {
+            final pl = playlists[i];
+            final songs = getPlaylistSongs(pl.id);
+            return _PlaylistCard(
+              playlist: pl,
+              songs: songs,
+              onPlay: songs.isEmpty ? null : () => onPlay(songs),
+              onShuffle: songs.isEmpty ? null : () => onShuffle(songs),
+            );
+          },
+        ),
       ),
     );
   }
@@ -334,7 +374,8 @@ class _PlaylistCard extends StatelessWidget {
   Widget build(BuildContext context) {
     const w = 140.0;
     final theme = Theme.of(context);
-    final thumb = playlist.customThumbnailUrl ??
+    final thumb =
+        playlist.customThumbnailUrl ??
         (songs.isNotEmpty ? songs.first.thumbnailUrl : null);
 
     return GestureDetector(
@@ -394,8 +435,7 @@ class _PlaylistCard extends StatelessWidget {
             ),
             Text(
               '${playlist.songCount} songs',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: Colors.white54),
+              style: theme.textTheme.bodySmall?.copyWith(color: Colors.white54),
             ),
           ],
         ),
@@ -404,15 +444,18 @@ class _PlaylistCard extends StatelessWidget {
   }
 
   Widget _thumbPlaceholder(double w) => Container(
-        width: w,
-        height: w,
-        decoration: BoxDecoration(
-          color: Colors.white10,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: const Icon(Icons.queue_music_rounded,
-            size: 48, color: Colors.white24),
-      );
+    width: w,
+    height: w,
+    decoration: BoxDecoration(
+      color: Colors.white10,
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: const Icon(
+      Icons.queue_music_rounded,
+      size: 48,
+      color: Colors.white24,
+    ),
+  );
 }
 
 class _OverlayIconButton extends StatelessWidget {
@@ -447,14 +490,15 @@ class _MoodsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 100,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: moods.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 10),
-        itemBuilder: (context, i) => _MoodCard(
-          mood: moods[i],
-          onTap: () => onTap(moods[i]),
+      child: ScrollRow(
+        builder: (controller) => ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: moods.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 10),
+          itemBuilder: (context, i) =>
+              _MoodCard(mood: moods[i], onTap: () => onTap(moods[i])),
         ),
       ),
     );

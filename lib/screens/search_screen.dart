@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/search_provider.dart';
 import '../models/artist.dart';
+import '../services/youtube_service.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/album_card.dart';
 import '../widgets/artist_card.dart';
 import 'album_screen.dart';
 import 'artist_screen.dart';
+import 'remote_playlist_screen.dart';
 
 class SearchScreen extends StatefulWidget {
   final FocusNode? externalFocusNode;
@@ -27,7 +29,7 @@ class _SearchScreenState extends State<SearchScreen>
   void initState() {
     super.initState();
     _focusNode = widget.externalFocusNode ?? FocusNode();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging) {
         context.read<SearchProvider>().setActiveTab(
@@ -86,7 +88,7 @@ class _SearchScreenState extends State<SearchScreen>
         ),
         bottom: PreferredSize(
           preferredSize: Size.fromHeight(
-            search.hasResults && !isYtMode ? 88 : 44,
+            search.hasResults && !isYtMode ? 92 : 48,
           ),
           child: Column(
             children: [
@@ -147,6 +149,16 @@ class _SearchScreenState extends State<SearchScreen>
                           const Icon(Icons.person_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text('Artists (${search.artists.length})'),
+                        ],
+                      ),
+                    ),
+                    Tab(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.queue_music_rounded, size: 16),
+                          const SizedBox(width: 4),
+                          Text('Playlists (${search.playlists.length})'),
                         ],
                       ),
                     ),
@@ -225,6 +237,7 @@ class _SearchScreenState extends State<SearchScreen>
         _SongsTab(songs: search.songs),
         _AlbumsTab(albums: search.albums),
         _ArtistsTab(artists: search.artists),
+        _PlaylistsTab(playlists: search.playlists),
       ],
     );
   }
@@ -410,4 +423,76 @@ class _ArtistsTab extends StatelessWidget {
       },
     );
   }
+}
+
+class _PlaylistsTab extends StatelessWidget {
+  final List<RemotePlaylist> playlists;
+
+  const _PlaylistsTab({required this.playlists});
+
+  @override
+  Widget build(BuildContext context) {
+    if (playlists.isEmpty) {
+      return const Center(child: Text('No playlists found'));
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 80),
+      itemCount: playlists.length,
+      itemBuilder: (context, i) => _PlaylistResultTile(playlist: playlists[i]),
+    );
+  }
+}
+
+class _PlaylistResultTile extends StatelessWidget {
+  final RemotePlaylist playlist;
+
+  const _PlaylistResultTile({required this.playlist});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final pl = playlist;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => RemotePlaylistScreen(playlist: pl),
+        ),
+      ),
+      leading: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: pl.thumbnailUrl.isNotEmpty
+            ? Image.network(
+                pl.thumbnailUrl,
+                width: 52,
+                height: 52,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) =>
+                    _placeholderIcon(),
+              )
+            : _placeholderIcon(),
+      ),
+      title: Text(
+        pl.title,
+        style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        pl.subtitle,
+        style: theme.textTheme.bodySmall?.copyWith(color: Colors.white54),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white24),
+    );
+  }
+
+  Widget _placeholderIcon() => Container(
+        width: 52,
+        height: 52,
+        color: Colors.white10,
+        child: const Icon(Icons.queue_music_rounded, color: Colors.white24),
+      );
 }

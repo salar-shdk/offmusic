@@ -63,11 +63,22 @@ class LibraryScreen extends StatelessWidget {
               ),
             )
           else
-            SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, i) {
+            SliverToBoxAdapter(
+              child: ReorderableListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                onReorder: (oldIndex, newIndex) {
+                  if (oldIndex < newIndex) newIndex--;
+                  context
+                      .read<LibraryProvider>()
+                      .reorderPlaylists(oldIndex, newIndex);
+                },
+                itemCount: library.playlists.length,
+                itemBuilder: (context, i) {
                   final pl = library.playlists[i];
                   return ListTile(
+                    key: Key(pl.id),
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 16, vertical: 4),
                     leading: Container(
@@ -80,23 +91,36 @@ class LibraryScreen extends StatelessWidget {
                       child: Icon(Icons.playlist_play_rounded,
                           color: theme.colorScheme.primary),
                     ),
-                    title: Text(pl.name,
-                        style: theme.textTheme.titleMedium),
-                    subtitle: Text(
-                      '${pl.songCount} songs',
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (value) async {
-                        if (value == 'delete') {
-                          await library.deletePlaylist(pl.id);
-                        } else if (value == 'rename') {
-                          _showRenamePlaylistDialog(context, library, pl.id, pl.name);
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        const PopupMenuItem(value: 'rename', child: Text('Rename')),
-                        const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                    title: Text(pl.name, style: theme.textTheme.titleMedium),
+                    subtitle: Text('${pl.songCount} songs',
+                        style: theme.textTheme.bodyMedium),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        PopupMenuButton<String>(
+                          onSelected: (value) async {
+                            if (value == 'delete') {
+                              await library.deletePlaylist(pl.id);
+                            } else if (value == 'rename') {
+                              _showRenamePlaylistDialog(
+                                  context, library, pl.id, pl.name);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                                value: 'rename', child: Text('Rename')),
+                            const PopupMenuItem(
+                                value: 'delete', child: Text('Delete')),
+                          ],
+                        ),
+                        ReorderableDragStartListener(
+                          index: i,
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 8),
+                            child: Icon(Icons.drag_handle_rounded,
+                                color: Colors.white38),
+                          ),
+                        ),
                       ],
                     ),
                     onTap: () => Navigator.push(
@@ -107,7 +131,6 @@ class LibraryScreen extends StatelessWidget {
                     ),
                   );
                 },
-                childCount: library.playlists.length,
               ),
             ),
 

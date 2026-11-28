@@ -91,8 +91,8 @@ class PlayerBridge(
                     } else {
                         Thread {
                             try {
-                                player.downloadAudio(videoId, destPath)
-                                mainHandler.post { result.success(null) }
+                                val actualPath = player.downloadAudio(videoId, destPath)
+                                mainHandler.post { result.success(actualPath) }
                             } catch (e: Exception) {
                                 mainHandler.post { result.error("DOWNLOAD_FAILED", e.message, null) }
                             }
@@ -103,11 +103,13 @@ class PlayerBridge(
                 // ── Android Auto browse data ───────────────────────────────
                 "auto_setQuickPicks" -> {
                     AutoDataStore.quickPicks = parseAutoSongs(call.argument("songs"))
+                    AutoDataStore.persistQuickPicks(appContext)
                     notifyAutoChildren(OffmusicService.NODE_QUICK)
                     result.success(null)
                 }
                 "auto_setLikedSongs" -> {
                     AutoDataStore.likedSongs = parseAutoSongs(call.argument("songs"))
+                    AutoDataStore.persistLikedSongs(appContext)
                     notifyAutoChildren(OffmusicService.NODE_LIKED)
                     result.success(null)
                 }
@@ -123,6 +125,7 @@ class PlayerBridge(
                             ),
                         )
                     }
+                    AutoDataStore.persistPlaylists(appContext)
                     notifyAutoChildren(OffmusicService.NODE_PLAYLISTS)
                     result.success(null)
                 }
@@ -153,7 +156,13 @@ class PlayerBridge(
                             ),
                         )
                     }
+                    AutoDataStore.persistCategories(appContext)
                     notifyAutoChildren(OffmusicService.NODE_HOME)
+                    result.success(null)
+                }
+
+                "clearSession" -> {
+                    StreamResolver.clearSession()
                     result.success(null)
                 }
 

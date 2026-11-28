@@ -28,13 +28,30 @@ class CacheService {
   Future<String> getAudioFilePath(String songId) => _audioFilePath(songId);
 
   /// Returns the local path if cached, null otherwise.
+  ///
+  /// First checks the Hive DB entry. If the DB has no entry, falls back to
+  /// checking the expected disk path directly — this handles the race where
+  /// [cacheSong] finished writing the file but [updateSongCache] hasn't been
+  /// called yet (e.g. a background download completed while the same song was
+  /// being attempted as a stream).
   Future<String?> getCachedAudioPath(String songId) async {
     final song = _db.getSong(songId);
-    if (song?.cachedAudioPath != null) {
-      final file = File(song!.cachedAudioPath!);
-      if (await file.exists()) return song.cachedAudioPath;
-      // File was deleted externally
-      await _db.updateSongCache(songId, '');
+    if (song?.cachedAudioPath != null && song!.cachedAudioPath!.isNotEmpty) {
+      final file = File(song.cachedAudioPath!);
+      if (await file.exists() && await file.length() > 0) return song.cachedAudioPath;
+      // File was deleted externally or is empty — clear stale DB entry
+      await _db.updateSongCache(songId, null);
+    }
+    // Fallback: scan all known extensions for a matching file on disk.
+    // Covers old .mp3 cached files and new .m4a / .webm ones.
+    final dir = await _getCacheDirectory();
+    for (final ext in ['.m4a', '.mp3', '.webm']) {
+      final p = '${dir.path}/$songId$ext';
+      final f = File(p);
+      if (await f.exists() && await f.length() > 0) {
+        await _db.updateSongCache(songId, p);
+        return p;
+      }
     }
     return null;
   }

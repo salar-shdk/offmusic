@@ -181,6 +181,28 @@ class LibraryProvider extends ChangeNotifier {
     _refresh();
   }
 
+  Future<void> reorderPlaylists(int oldIndex, int newIndex) async {
+    if (oldIndex == newIndex) return;
+    final list = List<Playlist>.from(_playlists);
+    final item = list.removeAt(oldIndex);
+    list.insert(newIndex, item);
+    _playlists = list;
+    notifyListeners();
+    await _db.savePlaylistOrder(list.map((p) => p.id).toList());
+  }
+
+  Future<void> reorderSongsInPlaylist(
+      String playlistId, int oldIndex, int newIndex) async {
+    if (oldIndex == newIndex) return;
+    final pl = _db.getPlaylist(playlistId);
+    if (pl == null) return;
+    final ids = List<String>.from(pl.songIds);
+    final id = ids.removeAt(oldIndex);
+    ids.insert(newIndex, id);
+    await _db.reorderSongsInPlaylist(playlistId, ids);
+    _refresh();
+  }
+
   List<Song> getPlaylistSongs(String playlistId) {
     final pl = _db.getPlaylist(playlistId);
     if (pl == null) return [];

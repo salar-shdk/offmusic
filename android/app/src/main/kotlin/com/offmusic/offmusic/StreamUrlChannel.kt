@@ -6,7 +6,6 @@ import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
 
 private const val CHANNEL_NAME = "com.offmusic.offmusic/stream"
 
@@ -14,12 +13,8 @@ class StreamUrlChannel(channel: MethodChannel) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val okClient = OkHttpClient.Builder().build()
 
     init {
-        // Delegate initialization to StreamResolver (shared with OffmusicPlayer)
-        StreamResolver.init(okClient)
-
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getStreamUrl" -> {
@@ -30,7 +25,7 @@ class StreamUrlChannel(channel: MethodChannel) {
                     }
                     scope.launch {
                         try {
-                            val url = StreamResolver.resolve(videoId, okClient)
+                            val url = StreamResolver.resolve(videoId).url
                             mainHandler.post { result.success(url) }
                         } catch (e: Exception) {
                             mainHandler.post {

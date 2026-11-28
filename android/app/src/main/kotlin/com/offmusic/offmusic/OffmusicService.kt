@@ -3,13 +3,9 @@
 package com.offmusic.offmusic
 
 import android.app.PendingIntent
+import android.content.Intent
 import android.net.Uri
 import java.io.File
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -35,27 +31,15 @@ import com.google.common.util.concurrent.ListenableFuture
  * MediaLibraryService that drives both the standard media notification and
  * Android Auto's browse tree.
  *
- * ── Pause / resume policy ─────────────────────────────────────────────────
+ * Audio focus, BECOMING_NOISY (headphone unplug / BT disconnect), and all
+ * audio routing events are handled by ExoPlayer natively (handleAudioFocus=true,
+ * handleAudioBecomingNoisy=true in OffmusicPlayer). No custom BT/NOISY code here.
  *
- * Bluetooth / headphone disconnect:
- *   ExoPlayer handles this natively via setHandleAudioBecomingNoisy(true).
- *   When audio output becomes "noisy" (BT A2DP removed, headphones unplugged,
- *   Android Auto BT session ends), ExoPlayer pauses itself. No custom
- *   AudioDeviceCallback is needed — that approach was too broad and fired for
- *   unrelated device changes (BT watches, temporary routing glitches), causing
- *   spurious pauses and the "resume button does nothing" bug.
- *
- * Android Auto session disconnect (USB / WiFi projection):
- *   For Auto connections that don't go through BT A2DP (USB cable, WiFi
- *   projection), AUDIO_BECOMING_NOISY may not fire. BrowseCallback.onDisconnected
- *   handles this: it records the disconnect time and immediately pauses.
- *
- * Android Auto auto-resume on connect:
- *   Allowed only when AutoDataStore.autoPlayOnConnect is enabled AND at least
- *   PlayerStateStore.RESUME_COOLDOWN_MS (30 s) have elapsed since the last
- *   disconnect. The 30 s window covers the full Auto multi-cycle disconnect
- *   handshake (~8-10 s of rapid onDisconnected / onConnect cycles) so those
- *   reconnects are never mistaken for a fresh session.
+ * Gearhead PLAY_PAUSE guard:
+ *   Gearhead (com.google.android.projection.gearhead) sends PLAY_PAUSE
+ *   automatically within milliseconds of connecting. We block it for 8 s after
+ *   connect ONLY when music is already playing — a toggle on playing music would
+ *   silently pause it. When music is paused the command is allowed immediately.
  *
  * Browse tree:
  *   root → [Home, Quick Picks, Playlists, Liked Songs]
@@ -69,17 +53,7 @@ class OffmusicService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private var browseCallback: BrowseCallback? = null
 
-    // Logging-only receiver for AUDIO_BECOMING_NOISY — ExoPlayer handles the
-    // actual pause; we just record when the event fires so we can correlate it
-    // with player state changes in the debug log.
-    private val noisyLogReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                val player = sharedPlayer?.exoPlayer
-                AppLogger.w("Service", "AUDIO_BECOMING_NOISY received | isPlaying=${player?.isPlaying} state=${player?.playbackState} → ExoPlayer will auto-pause")
-            }
-        }
-    }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
         @Volatile var sharedPlayer:  OffmusicPlayer?      = null
@@ -110,8 +84,9 @@ class OffmusicService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         AppLogger.i("Service", "onCreate()")
-        @Suppress("UnspecifiedRegisterReceiverFlag")
-        registerReceiver(noisyLogReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        // Load persisted Auto browse data before creating the session so Android
+        // Auto can browse immediately on cold start before Flutter pushes fresh data.
+        AutoDataStore.loadFromPrefs(applicationContext)
         tryCreateSession()
     }
 
@@ -162,7 +137,6 @@ class OffmusicService : MediaLibraryService() {
 
     override fun onDestroy() {
         AppLogger.i("Service", "onDestroy()")
-        try { unregisterReceiver(noisyLogReceiver) } catch (_: Exception) {}
         sharedSession = null
         session?.release()
         session = null
@@ -205,8 +179,19 @@ class OffmusicService : MediaLibraryService() {
             else                   -> "UNKNOWN"
         }
         AppLogger.i("Service", "resumeForAuto() | exoState=$stateName isPlaying=${exo.isPlaying} videoId=${PlayerStateStore.videoId.take(11)}")
+
         when (exo.playbackState) {
-            Player.STATE_READY     -> if (!exo.isPlaying) { AppLogger.i("Service", "resumeForAuto() → play()"); exo.play() }
+            Player.STATE_READY -> {
+                // Seek in-place: when Auto connects the BT A2DP profile switches; any
+                // existing AudioTrack writes to the old (now-silent) sink. Seeking forces
+                // ExoPlayer to recreate the AudioTrack against the new BT route.
+                AppLogger.i("Service", "resumeForAuto() STATE_READY → seek-in-place to reinit audio renderer")
+                exo.seekTo(exo.currentPosition)
+                if (!exo.isPlaying) {
+                    AppLogger.i("Service", "resumeForAuto() → play()")
+                    exo.play()
+                }
+            }
             Player.STATE_BUFFERING -> { AppLogger.i("Service", "resumeForAuto() → play() (buffering)"); exo.play() }
             Player.STATE_IDLE -> {
                 val lastId = PlayerStateStore.videoId
@@ -288,16 +273,23 @@ class OffmusicService : MediaLibraryService() {
                 lastAutoConnectMs = android.os.SystemClock.elapsedRealtime()
                 val msSince = lastAutoConnectMs - PlayerStateStore.lastDisconnectMs
                 val shouldResume = PlayerStateStore.shouldAutoResumeOnAutoConnect()
+                PlayerStateStore.isAutoConnected = true
                 AppLogger.i("Service", "Auto onConnect | pkg=${controller.packageName} | msSinceDisconnect=$msSince | hasDisconnected=${PlayerStateStore.hasDisconnectedThisSession} | shouldAutoResume=$shouldResume | autoPlayEnabled=${AutoDataStore.autoPlayOnConnect}")
                 session.setCustomLayout(lyricsLayout())
-                // Auto-resume only when enough time has elapsed since the last
-                // disconnect, confirming this is a fresh session — not a handshake
-                // reconnect during the Auto disconnect protocol (~8-10 s).
                 if (shouldResume) {
                     AppLogger.i("Service", "Auto onConnect → posting resumeForAuto()")
                     mainHandler.post { resumeForAuto() }
                 } else {
-                    AppLogger.i("Service", "Auto onConnect → auto-resume blocked (within cooldown or autoplay disabled)")
+                    // Fix silent audio: BT A2DP profile switches on connect; seek-in-place
+                    // forces ExoPlayer to recreate the AudioTrack against the new BT route.
+                    AppLogger.i("Service", "Auto onConnect → auto-resume blocked; fixing audio routing via seek-in-place")
+                    mainHandler.post {
+                        sharedPlayer?.exoPlayer?.let { exo ->
+                            if (exo.playbackState == Player.STATE_READY && exo.isPlaying) {
+                                exo.seekTo(exo.currentPosition)
+                            }
+                        }
+                    }
                 }
             } else {
                 AppLogger.d("Service", "Non-Auto onConnect | pkg=${controller.packageName}")
@@ -310,17 +302,9 @@ class OffmusicService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
         ) {
             if (isAutoController(controller)) {
-                val player = sharedPlayer?.exoPlayer
-                AppLogger.w("Service", "Auto onDisconnected | pkg=${controller.packageName} | isPlaying=${player?.isPlaying} | state=${player?.playbackState} | videoId=${PlayerStateStore.videoId.take(11)}")
-                // Record disconnect time for the cooldown gate in onConnect.
+                AppLogger.i("Service", "Auto onDisconnected | pkg=${controller.packageName} | isPlaying=${sharedPlayer?.exoPlayer?.isPlaying}")
+                PlayerStateStore.isAutoConnected = false
                 PlayerStateStore.onDisconnect()
-                AppLogger.i("Service", "PlayerStateStore.onDisconnect() called → lastDisconnectMs=${PlayerStateStore.lastDisconnectMs}")
-                // Pause immediately. For BT Auto, ExoPlayer's
-                // setHandleAudioBecomingNoisy has already paused at BT A2DP removal.
-                // For USB / WiFi Auto, this is the authoritative pause.
-                // Calling pause() when already paused is a no-op.
-                AppLogger.i("Service", "Auto onDisconnected → calling sharedPlayer.pause()")
-                sharedPlayer?.pause()
             } else {
                 AppLogger.d("Service", "Non-Auto onDisconnected | pkg=${controller.packageName}")
             }
@@ -347,20 +331,17 @@ class OffmusicService : MediaLibraryService() {
                 }
                 AppLogger.d("Service", "playerCommandRequest pkg=${controller.packageName} cmd=$cmdName | state=${sharedPlayer?.exoPlayer?.playbackState} isPlaying=${sharedPlayer?.exoPlayer?.isPlaying}")
             }
-            // Block Gearhead's automatic PLAY command sent on (re)connect.
-            // Gearhead fires PLAY within milliseconds of connecting — user-initiated
-            // play from the car's screen happens at least several seconds later.
-            //   • Fresh session (no prior disconnect): block for 3 s to absorb the
-            //     initial PLAY burst that would otherwise toggle music off.
-            //   • After a real disconnect: Gearhead retries up to ~5 s after connect,
-            //     so block for 8 s to absorb all retries.
-            // This is a secondary guard — the primary guard is handleAudioFocus=false
-            // in ExoPlayer which prevents audio focus gain from auto-resuming.
+            // Gearhead sends PLAY_PAUSE automatically within milliseconds of connecting.
+            // Block it for 8 s after connect ONLY when music is already playing — a
+            // toggle on playing music would silently pause it. When paused, allow it
+            // through immediately so the user can resume from the car screen.
             if (isAuto && playerCommand == Player.COMMAND_PLAY_PAUSE) {
                 val msSinceConnect = android.os.SystemClock.elapsedRealtime() - lastAutoConnectMs
-                val blockWindow = if (PlayerStateStore.hasDisconnectedThisSession) 8_000L else 3_000L
-                if (msSinceConnect < blockWindow) {
-                    AppLogger.w("Service", "Blocking auto-PLAY from Gearhead ${msSinceConnect}ms after connect (hasDisconnected=${PlayerStateStore.hasDisconnectedThisSession} window=${blockWindow}ms)")
+                val exo = sharedPlayer?.exoPlayer
+                val isPlayingOrLoading = exo?.isPlaying == true ||
+                    (exo?.playWhenReady == true && exo.playbackState == Player.STATE_BUFFERING)
+                if (isPlayingOrLoading && msSinceConnect < 8_000L) {
+                    AppLogger.w("Service", "Blocking Gearhead PLAY_PAUSE (auto-pause guard) msSinceConnect=${msSinceConnect}ms")
                     return SessionResult.RESULT_ERROR_PERMISSION_DENIED
                 }
             }

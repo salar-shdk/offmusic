@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/song.dart';
@@ -148,6 +148,17 @@ class AudioPlayerService {
     if (command == 'skipNext') { AppLog.i('AudioService', 'native→skipNext'); unawaited(skipNext()); return; }
     if (command == 'skipPrev') { AppLog.i('AudioService', 'native→skipPrev'); unawaited(skipPrevious()); return; }
     if (command == 'songEnded') { AppLog.i('AudioService', 'native→songEnded | repeatMode=${_state.repeatMode}'); unawaited(_onSongEnded()); return; }
+    if (command == 'streamCached') {
+      // Native WebView download completed — persist the cache entry in the DB.
+      final videoId = map['videoId'] as String?;
+      final filePath = map['filePath'] as String?;
+      if (videoId != null && filePath != null) {
+        AppLog.i('AudioService', 'native→streamCached videoId=${videoId.substring(0, videoId.length.clamp(0, 11))} path=$filePath');
+        unawaited(_db.updateSongCache(videoId, filePath));
+        _songCachedController.add(videoId);
+      }
+      return;
+    }
     if (command == 'autoQueue') {
       // Android Auto expanded a collection (quick picks / liked / playlist /
       // category) — sync Flutter's queue so the UI and skip logic are correct.
@@ -191,7 +202,34 @@ class AudioPlayerService {
     if (error != null) {
       AppLog.e('AudioService', 'native error: $error');
       _stopPositionTimer();
-      _updateState(_state.copyWith(isLoading: false, isPlaying: false, error: error));
+
+      // Error 3003 = unplayable file (bad container / partial download).
+      // Delete the corrupt cached file and re-stream instead of skipping.
+      if (error.contains('3003')) {
+        final song = _state.currentSong;
+        final badPath = song?.cachedAudioPath;
+        if (song != null && badPath != null && badPath.isNotEmpty) {
+          AppLog.w('AudioService', 'Corrupt cached file for ${song.id} — deleting and re-streaming');
+          try { File(badPath).deleteSync(); } catch (_) {}
+          _updateState(_state.copyWith(isLoading: true, clearError: true));
+          unawaited(_loadAndPlay(song));
+          return;
+        }
+      }
+
+      // Auto-skip to the next song instead of halting.
+      // This handles StreamResolver failures (YouTube API extraction errors,
+      // network unavailable for non-cached songs) without requiring the user
+      // to manually intervene. Music only stops when at the last/only song.
+      final queue = _state.queue;
+      final isLast = _state.queueIndex >= queue.length - 1;
+      if (queue.length > 1 && !isLast) {
+        AppLog.i('AudioService', 'native error → auto-skipping to next song (idx=${_state.queueIndex + 1}/${queue.length})');
+        _updateState(_state.copyWith(isLoading: false, isPlaying: false, clearError: true));
+        unawaited(skipNext());
+      } else {
+        _updateState(_state.copyWith(isLoading: false, isPlaying: false, error: error));
+      }
       return;
     }
 
@@ -373,8 +411,9 @@ class AudioPlayerService {
         if (streamUrl == null || streamUrl.isEmpty) return false;
         args['streamUrl'] = streamUrl;
       }
-      await _invoke('downloadAudio', args);
-      await _db.updateSongCache(song.id, destPath);
+      // Native returns the actual path used (extension matches stream container).
+      final actualPath = await _invoke('downloadAudio', args) as String?;
+      await _db.updateSongCache(song.id, actualPath ?? destPath);
       _songCachedController.add(song.id);
       debugPrint('[Audio] cached: ${song.id}');
       return true;
@@ -518,6 +557,12 @@ class AudioPlayerService {
   Future<void> setAutoAutoplay(bool enabled) async {
     try {
       await _invoke('auto_setAutoplay', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  Future<void> clearYouTubeSession() async {
+    try {
+      await _invoke('clearSession');
     } catch (_) {}
   }
 

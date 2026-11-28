@@ -19,8 +19,6 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
   String _filePath = '';
   _LogFilter _filter = _LogFilter.all;
   Timer? _refreshTimer;
-  final _scrollController = ScrollController();
-  bool _autoScroll = true;
 
   @override
   void initState() {
@@ -33,7 +31,6 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
-    _scrollController.dispose();
     super.dispose();
   }
 
@@ -44,20 +41,10 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
     if (!file.existsSync()) return;
     final content = await file.readAsString();
     if (!mounted) return;
-    final wasAtBottom = _scrollController.hasClients &&
-        _scrollController.position.pixels >=
-            _scrollController.position.maxScrollExtent - 80;
     setState(() {
       _rawLog = content;
       _filePath = path;
     });
-    if (_autoScroll && wasAtBottom) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollController.hasClients) {
-          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-        }
-      });
-    }
   }
 
   Future<void> _shareLog() async {
@@ -87,19 +74,19 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
   }
 
   List<_LogLine> get _filteredLines {
-    final lines = _rawLog.split('\n').where((l) => l.trim().isNotEmpty).toList();
-    if (_filter == _LogFilter.all) return lines.map(_LogLine.parse).toList();
-    final levelChar = switch (_filter) {
-      _LogFilter.error => 'E',
-      _LogFilter.warn  => 'W',
-      _LogFilter.info  => 'I',
-      _LogFilter.debug => 'D',
-      _LogFilter.all   => '',
-    };
-    return lines
-        .where((l) => l.contains('| $levelChar |'))
-        .map(_LogLine.parse)
-        .toList();
+    var lines = _rawLog.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    if (_filter != _LogFilter.all) {
+      final levelChar = switch (_filter) {
+        _LogFilter.error => 'E',
+        _LogFilter.warn  => 'W',
+        _LogFilter.info  => 'I',
+        _LogFilter.debug => 'D',
+        _LogFilter.all   => '',
+      };
+      lines = lines.where((l) => l.contains('| $levelChar |')).toList();
+    }
+    // Newest first
+    return lines.reversed.map(_LogLine.parse).toList();
   }
 
   @override
@@ -144,56 +131,36 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
           Container(
             color: theme.colorScheme.surface,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: _LogFilter.values.map((f) {
-                        final label = f.name.toUpperCase();
-                        final selected = _filter == f;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: FilterChip(
-                            label: Text(label,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: selected
-                                      ? _filterColor(f, theme)
-                                      : theme.colorScheme.onSurfaceVariant,
-                                )),
-                            selected: selected,
-                            onSelected: (_) => setState(() => _filter = f),
-                            selectedColor:
-                                _filterColor(f, theme).withOpacity(0.18),
-                            checkmarkColor: _filterColor(f, theme),
-                            side: BorderSide(
-                              color: selected
-                                  ? _filterColor(f, theme).withOpacity(0.6)
-                                  : Colors.transparent,
-                            ),
-                          ),
-                        );
-                      }).toList(),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: _LogFilter.values.map((f) {
+                  final label = f.name.toUpperCase();
+                  final selected = _filter == f;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: Text(label,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: selected
+                                ? _filterColor(f, theme)
+                                : theme.colorScheme.onSurfaceVariant,
+                          )),
+                      selected: selected,
+                      onSelected: (_) => setState(() => _filter = f),
+                      selectedColor:
+                          _filterColor(f, theme).withOpacity(0.18),
+                      checkmarkColor: _filterColor(f, theme),
+                      side: BorderSide(
+                        color: selected
+                            ? _filterColor(f, theme).withOpacity(0.6)
+                            : Colors.transparent,
+                      ),
                     ),
-                  ),
-                ),
-                // Auto-scroll toggle
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Auto-scroll',
-                        style: theme.textTheme.labelSmall
-                            ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                    Switch(
-                      value: _autoScroll,
-                      onChanged: (v) => setState(() => _autoScroll = v),
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                  ],
-                ),
-              ],
+                  );
+                }).toList(),
+              ),
             ),
           ),
           // ── Stats bar ──────────────────────────────────────────────
@@ -202,7 +169,7 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
             color: theme.colorScheme.surfaceContainerHighest,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Text(
-              '${lines.length} lines  •  file: ${_filePath.split('/').last}',
+              '${lines.length} entries  •  newest first  •  ${_filePath.split('/').last}',
               style: theme.textTheme.labelSmall
                   ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
@@ -223,7 +190,6 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
                     ),
                   )
                 : ListView.builder(
-                    controller: _scrollController,
                     padding: const EdgeInsets.fromLTRB(0, 4, 0, 80),
                     itemCount: lines.length,
                     itemBuilder: (_, i) => _LogLineWidget(line: lines[i]),
@@ -261,11 +227,11 @@ class _LogLine {
   });
 
   static _LogLine parse(String raw) {
-    // Format: "2026-05-18 14:23:45.123 (+12345ms) | I | Tag | message"
+    // Format: "2026-05-18 14:23:45.123 (+Δms) | L | Tag | [thread] message"
     final parts = raw.split(' | ');
     if (parts.length >= 4) {
       return _LogLine(
-        timestamp: parts[0].trim(),
+        timestamp: parts[0].trim(),   // "2026-05-18 14:23:45.123 (+42ms)"
         level:     parts[1].trim(),
         tag:       parts[2].trim(),
         message:   parts.sublist(3).join(' | ').trim(),
@@ -311,7 +277,7 @@ class _LogLineWidget extends StatelessWidget {
       },
       child: Container(
         color: bg,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+        padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -319,7 +285,7 @@ class _LogLineWidget extends StatelessWidget {
             Container(
               width: 16,
               alignment: Alignment.center,
-              margin: const EdgeInsets.only(top: 1, right: 8),
+              margin: const EdgeInsets.only(top: 2, right: 8),
               child: Text(
                 line.level,
                 style: TextStyle(
@@ -330,31 +296,46 @@ class _LogLineWidget extends StatelessWidget {
                 ),
               ),
             ),
-            // Tag + message
+            // Timestamp + tag + message
             Expanded(
-              child: RichText(
-                text: TextSpan(
-                  children: [
-                    if (line.tag.isNotEmpty)
-                      TextSpan(
-                        text: '[${line.tag}] ',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: color.withOpacity(0.85),
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                    TextSpan(
-                      text: line.message,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (line.timestamp.isNotEmpty)
+                    Text(
+                      line.timestamp,
                       style: TextStyle(
-                        fontSize: 11,
-                        color: color.withOpacity(0.9),
+                        fontSize: 9,
+                        color: Colors.white38,
                         fontFamily: 'monospace',
+                        letterSpacing: 0.2,
                       ),
                     ),
-                  ],
-                ),
+                  RichText(
+                    text: TextSpan(
+                      children: [
+                        if (line.tag.isNotEmpty)
+                          TextSpan(
+                            text: '[${line.tag}] ',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: color.withOpacity(0.85),
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        TextSpan(
+                          text: line.message,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: color.withOpacity(0.9),
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

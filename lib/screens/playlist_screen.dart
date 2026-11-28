@@ -86,8 +86,13 @@ class PlaylistScreen extends StatelessWidget {
                 ],
               ),
             )
-          : ListView.builder(
+          : ReorderableListView.builder(
               padding: const EdgeInsets.only(bottom: 80),
+              buildDefaultDragHandles: false,
+              onReorder: (oldIndex, newIndex) {
+                if (oldIndex < newIndex) newIndex--;
+                library.reorderSongsInPlaylist(playlistId, oldIndex, newIndex);
+              },
               itemCount: songs.length,
               itemBuilder: (context, i) => Dismissible(
                 key: Key(songs[i].id),
@@ -96,15 +101,30 @@ class PlaylistScreen extends StatelessWidget {
                   alignment: Alignment.centerRight,
                   padding: const EdgeInsets.only(right: 16),
                   color: Colors.red.withOpacity(0.2),
-                  child: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                  child: const Icon(Icons.delete_outline_rounded,
+                      color: Colors.red),
                 ),
                 onDismissed: (_) =>
                     library.removeSongFromPlaylist(playlistId, songs[i].id),
-                child: SongTile(
-                  song: songs[i],
-                  queue: songs,
-                  index: i,
-                  playlistMode: true,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SongTile(
+                        song: songs[i],
+                        queue: songs,
+                        index: i,
+                        playlistMode: true,
+                      ),
+                    ),
+                    ReorderableDragStartListener(
+                      index: i,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        child: Icon(Icons.drag_handle_rounded,
+                            color: Colors.white38),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

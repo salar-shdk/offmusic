@@ -3,8 +3,6 @@
 package com.offmusic.offmusic
 
 import android.content.Context
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -29,14 +27,25 @@ private const val CHROME_UA =
     "AppleWebKit/537.36 (KHTML, like Gecko) " +
     "Chrome/128.0.0.0 Safari/537.36"
 
-// Same chunk size as Kreate's PlayerModule.kt
+// 512 KB chunks for sequential range requests.
+// VISIONOS URLs have no CDN restriction so all chunks succeed.
+// ANDROID_VR URLs (last-resort fallback) are still limited to ~1 MB by YouTube CDN,
+// but chunking lets ExoPlayer at least play the first megabyte. Without CHUNK_LENGTH
+// the CDN closes an open-ended Range: bytes=0- request immediately, causing total failure.
 private const val CHUNK_LENGTH = 512 * 1024L
 
 /**
- * Native ExoPlayer instance configured identically to Kreate's PlayerModule:
+ * Native ExoPlayer instance:
  * - OkHttpDataSource with Chrome User-Agent
- * - ResolvingDataSource: video ID → deobfuscated YouTube stream URL
- * - 512 KB chunked range requests (same as Kreate)
+ * - ResolvingDataSource: video ID → YouTube stream URL (VISIONOS/iOS/ANDROID_VR client)
+ * - 512 KB chunked range requests. VISIONOS CDN has no restriction so all chunks succeed.
+ *   ANDROID_VR (last-resort fallback) still cuts off after ~1 MB, but chunking lets ExoPlayer
+ *   at least play the first megabyte — an open-ended Range: bytes=0- request fails immediately.
+ * - Audio focus and BECOMING_NOISY are delegated entirely to ExoPlayer (handleAudioFocus=true,
+ *   handleAudioBecomingNoisy=true). Custom focus management caused spurious pauses because
+ *   the car head unit sends permanent AUDIOFOCUS_LOSS for system sounds and never sends GAIN
+ *   back — our bypass logic for isAutoConnected could get stuck, and the AudioDeviceCallback
+ *   fired on any BT profile switch. ExoPlayer's built-in handling is correct and simpler.
  *
  * Current song metadata is stored in [PlayerStateStore] so it is accessible
  * to OffmusicService and PlayerBridge without any additional coupling.
@@ -44,63 +53,34 @@ private const val CHUNK_LENGTH = 512 * 1024L
 class OffmusicPlayer(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    val okClient: OkHttpClient = OkHttpClient.Builder().build()
-
-    // ── Audio focus management ────────────────────────────────────────────
-    // We manage audio focus ourselves (handleAudioFocus=false in ExoPlayer)
-    // so we can prevent auto-resume after an explicit disconnect/pause.
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
-    // True only when ExoPlayer was paused *because we lost audio focus*.
-    // Stays false when paused by explicit user action or Auto disconnect.
-    @Volatile private var pausedByFocusLoss = false
-
-    private val audioFocusRequest: AudioFocusRequest by lazy {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener({ focusChange ->
-                mainHandler.post {
-                    when (focusChange) {
-                        AudioManager.AUDIOFOCUS_GAIN -> {
-                            AppLogger.i("Player", "audioFocus GAIN | pausedByFocusLoss=$pausedByFocusLoss | hasDisconnected=${PlayerStateStore.hasDisconnectedThisSession}")
-                            // Resume if we paused due to focus loss (e.g. navigation
-                            // announcement). hasDisconnectedThisSession is intentionally
-                            // NOT checked here — focus loss/gain is independent of Auto
-                            // disconnect state. Blocking resume here caused music to stop
-                            // permanently after any navigation sound while driving.
-                            if (pausedByFocusLoss) {
-                                AppLogger.i("Player", "audioFocus GAIN → resuming")
-                                exoPlayer.play()
-                            }
-                            pausedByFocusLoss = false
-                        }
-                        AudioManager.AUDIOFOCUS_LOSS -> {
-                            AppLogger.w("Player", "audioFocus LOSS | isPlaying=${exoPlayer.isPlaying}")
-                            pausedByFocusLoss = exoPlayer.isPlaying
-                            exoPlayer.pause()
-                        }
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                            AppLogger.w("Player", "audioFocus LOSS_TRANSIENT | isPlaying=${exoPlayer.isPlaying}")
-                            // Keep true if already set — multiple transient losses may stack.
-                            pausedByFocusLoss = pausedByFocusLoss || exoPlayer.isPlaying
-                            exoPlayer.pause()
-                        }
-                    }
-                }
-            }, Handler(Looper.getMainLooper()))
-            .build()
-    }
+    private val okClient: OkHttpClient = OkHttpClient.Builder().build()
 
     var onStateChange: ((Map<String, Any?>) -> Unit)? = null
     var onSkipNext: (() -> Unit)? = null
     var onSkipPrev: (() -> Unit)? = null
+
+    // App files dir used for offline cache fallback inside the resolver.
+    // Flutter's path_provider getApplicationDocumentsDirectory() == context.filesDir on Android.
+    private val appFilesDir: File = context.filesDir
+
+    // Cached stream resolution for the currently-playing song (videoId → StreamResult).
+    // Cleared by play() so a new song always gets a fresh URL.
+    @Volatile private var cachedStreamResult: Pair<String, StreamResult>? = null
+
+    // Background download thread for the current song (download-first architecture).
+    // Interrupted and replaced when a new song is requested.
+    private var currentDownloadThread: Thread? = null
+
+    // True while audio is being downloaded before playback starts.
+    @Volatile private var isDownloading = false
+
+    private fun cachedFileForId(videoId: String): File? {
+        for (ext in listOf(".m4a", ".mp3", ".webm")) {
+            val f = File(appFilesDir, "audio_cache/$videoId$ext")
+            if (f.exists()) return f
+        }
+        return null
+    }
 
     private fun buildDataSourceFactory(): ResolvingDataSource.Factory {
         val okhttpFactory = OkHttpDataSource.Factory(okClient).setUserAgent(CHROME_UA)
@@ -117,11 +97,34 @@ class OffmusicPlayer(private val context: Context) {
 
             // songId is a YouTube video ID — resolve to a stream URL.
             // This runs on ExoPlayer's loading thread (background).
-            val streamUrl = StreamResolver.resolve(songId, okClient)
+            // If resolution fails (e.g. offline), fall back to the local cache
+            // file if one exists — this handles the case where the Auto queue
+            // was built with a video-ID URI for a song that was cached later.
+            val streamResult = try {
+                // Return cached URL if still for this song — avoids a ~600ms YouTube
+                // InnerTube API call for every 512 KB chunk ExoPlayer requests.
+                val hit = cachedStreamResult?.takeIf { it.first == songId }?.second
+                if (hit != null) {
+                    AppLogger.d("Player", "resolver: cache hit videoId=${songId.take(11)}")
+                    hit
+                } else {
+                    AppLogger.d("Player", "resolver: resolving videoId=${songId.take(11)}")
+                    StreamResolver.resolve(songId).also { result ->
+                        cachedStreamResult = Pair(songId, result)
+                    }
+                }
+            } catch (e: Exception) {
+                cachedStreamResult = null
+                val cached = cachedFileForId(songId)
+                if (cached != null) {
+                    AppLogger.w("Player", "resolver: StreamResolver failed for ${songId.take(11)}, using cached file: ${e.message}")
+                    return@Factory dataSpec.withUri(Uri.fromFile(cached))
+                }
+                AppLogger.e("Player", "resolver: StreamResolver failed for ${songId.take(11)} and no cache: ${e.message}")
+                throw e
+            }
 
-            // Return modified DataSpec with real URL + 512 KB range limit,
-            // identical to Kreate's resolver() in PlayerModule.kt line 386-388.
-            dataSpec.withUri(streamUrl.toUri())
+            dataSpec.withUri(streamResult.url.toUri())
                 .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
         }
     }
@@ -133,13 +136,8 @@ class OffmusicPlayer(private val context: Context) {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build(),
-            /* handleAudioFocus= */ false,  // We manage focus ourselves via audioFocusRequest
+            /* handleAudioFocus= */ true,
         )
-        // Automatically pause when audio output becomes "noisy" (headphone unplug,
-        // Bluetooth A2DP disconnect, Android Auto BT disconnect). This is the
-        // standard, reliable mechanism recommended by the Android docs and used by
-        // OuterTune / InnerTune. It replaces the custom AudioDeviceCallback which
-        // was too broad and fired for unrelated device changes.
         .setHandleAudioBecomingNoisy(true)
         .build()
         .also { player ->
@@ -175,7 +173,14 @@ class OffmusicPlayer(private val context: Context) {
                     AppLogger.w("Player", "playWhenReadyChanged → $playWhenReady reason=$reasonName | state=${playbackStateName(player.playbackState)} | videoId=${PlayerStateStore.videoId.take(11)}")
                 }
                 override fun onPlayerError(error: PlaybackException) {
-                    AppLogger.e("Player", "playerError code=${error.errorCode} msg=${error.message}")
+                    val cause  = error.cause
+                    val cause2 = cause?.cause
+                    AppLogger.e("Player",
+                        "playerError code=${error.errorCode} msg=${error.message}" +
+                        " | cause=${cause?.javaClass?.simpleName}: ${cause?.message}" +
+                        " | cause2=${cause2?.javaClass?.simpleName}: ${cause2?.message}" +
+                        " | uri=${player.currentMediaItem?.localConfiguration?.uri}"
+                    )
                     emitError(error)
                 }
 
@@ -297,8 +302,12 @@ class OffmusicPlayer(private val context: Context) {
     }
 
     /**
-     * Play a song. Pass [videoId] for online streaming (native resolver handles URL),
-     * or [filePath] for an already-cached local file.
+     * Play a song.
+     *
+     * Cached: play immediately from local file.
+     * Online: download the full audio first (a few seconds), then play from local file.
+     * This avoids all CDN streaming restrictions — ExoPlayer always plays local files.
+     * Shows isLoading/isBuffering in Flutter UI while downloading.
      */
     fun play(
         videoId: String,
@@ -307,22 +316,81 @@ class OffmusicPlayer(private val context: Context) {
         artist: String = "",
         thumbnailUrl: String = "",
     ) = mainHandler.post {
-        val source = if (!filePath.isNullOrBlank()) "cache" else "stream"
-        AppLogger.i("Player", "play() source=$source videoId=${videoId.take(11)} title=$title")
-        audioManager.requestAudioFocus(audioFocusRequest)
-        pausedByFocusLoss = false  // new playback — don't carry over any stale flag
-        val uri = if (!filePath.isNullOrBlank()) {
-            Uri.fromFile(File(filePath))  // cached local file — bypasses resolver
-        } else {
-            videoId.toUri()               // video ID — resolver fetches & deobfuscates URL
-        }
-        // Update shared state so OffmusicService and emitState() see the new song.
+        // Cancel any active download for the previous song.
+        currentDownloadThread?.interrupt()
+        currentDownloadThread = null
+        isDownloading = false
+        cachedStreamResult = null
+
         PlayerStateStore.videoId         = videoId
         PlayerStateStore.title           = title
         PlayerStateStore.artist          = artist
         PlayerStateStore.thumbnailUrl    = thumbnailUrl
-        PlayerStateStore.cachedAudioPath = filePath?.takeIf { it.isNotBlank() }
-        lastLyricIdx = -2 // force lyric line re-evaluation on new song
+        lastLyricIdx = -2
+
+        // ── Cached / local file — play immediately ───────────────────────────
+        val localPath = filePath?.takeIf { it.isNotBlank() }
+            ?: cachedFileForId(videoId)?.path
+
+        if (localPath != null) {
+            AppLogger.i("Player", "play() cached videoId=${videoId.take(11)} title=$title")
+            PlayerStateStore.cachedAudioPath = localPath
+            startExoPlayer(videoId, Uri.fromFile(File(localPath)), title, artist, thumbnailUrl)
+            return@post
+        }
+
+        // ── Online song — download first, then play from local file ──────────
+        // Show loading immediately so the Flutter UI shows a spinner.
+        PlayerStateStore.cachedAudioPath = null
+        isDownloading = true
+        emitState()
+        AppLogger.i("Player", "play() online videoId=${videoId.take(11)} — downloading first")
+
+        val t = Thread {
+            try {
+                // downloadAudio() = StreamResolver.resolve() + HttpURLConnection range download.
+                // Both use Android's native HTTP stack (same as musike's CapacitorHttp).
+                val destPath = File(appFilesDir, "audio_cache/$videoId.m4a").path
+                val actualPath = downloadAudio(videoId, destPath)
+
+                mainHandler.post {
+                    if (Thread.currentThread().isInterrupted) return@post
+                    isDownloading = false
+                    AppLogger.i("Player", "play() download done → playing: $actualPath")
+                    PlayerStateStore.cachedAudioPath = actualPath
+                    // Tell Flutter to persist the cache entry in its DB.
+                    onStateChange?.invoke(mapOf(
+                        "command"  to "streamCached",
+                        "videoId"  to videoId,
+                        "filePath" to actualPath,
+                    ))
+                    startExoPlayer(videoId, Uri.fromFile(File(actualPath)), title, artist, thumbnailUrl)
+                }
+            } catch (e: InterruptedException) {
+                AppLogger.d("Player", "download interrupted for ${videoId.take(11)}")
+            } catch (e: Exception) {
+                AppLogger.e("Player", "download failed for ${videoId.take(11)}: ${e.message}")
+                mainHandler.post {
+                    isDownloading = false
+                    onStateChange?.invoke(mapOf(
+                        "error" to "Download failed: ${e.message}",
+                        "isPlaying" to false, "isLoading" to false, "isBuffering" to false,
+                        "position" to 0L, "duration" to 0L,
+                    ))
+                }
+            }
+        }
+        currentDownloadThread = t
+        t.start()
+    }
+
+    private fun startExoPlayer(
+        videoId: String,
+        uri: Uri,
+        title: String,
+        artist: String,
+        thumbnailUrl: String,
+    ) {
         exoPlayer.setMediaItem(
             MediaItem.Builder()
                 .setMediaId(videoId)
@@ -361,7 +429,6 @@ class OffmusicPlayer(private val context: Context) {
 
     fun pause()  = mainHandler.post {
         AppLogger.i("Player", "pause() called | state=${playbackStateName(exoPlayer.playbackState)} isPlaying=${exoPlayer.isPlaying}")
-        pausedByFocusLoss = false  // explicit pause — don't auto-resume on focus gain
         exoPlayer.pause()
     }
 
@@ -399,8 +466,9 @@ class OffmusicPlayer(private val context: Context) {
     fun seek(ms: Long) = mainHandler.post { exoPlayer.seekTo(ms) }
     fun stop()   = mainHandler.post {
         AppLogger.i("Player", "stop() called")
-        pausedByFocusLoss = false
-        audioManager.abandonAudioFocusRequest(audioFocusRequest)
+        currentDownloadThread?.interrupt()
+        currentDownloadThread = null
+        isDownloading = false
         exoPlayer.stop()
     }
 
@@ -417,78 +485,95 @@ class OffmusicPlayer(private val context: Context) {
      * background thread). YouTube CDN throttles single-connection downloads to playback speed,
      * so we use 6 concurrent range requests (like aria2c) to saturate the available bandwidth.
      */
-    fun downloadAudio(videoId: String, destPath: String) {
-        val url = StreamResolver.resolve(videoId, okClient)
-        val dest = File(destPath)
+    /**
+     * Download a song and return the actual file path used (extension matches the
+     * stream container: .m4a for AAC/MP4, .webm for Opus/WebM).
+     */
+    fun downloadAudio(videoId: String, destPath: String): String {
+        val stream = StreamResolver.resolve(videoId)
+        val actualPath = destPath.substringBeforeLast('.', destPath) + stream.fileExtension
+        val dest = File(actualPath)
         dest.parentFile?.mkdirs()
+        AppLogger.i("Player", "downloadAudio videoId=${videoId.take(11)} mime=${stream.mimeType} → $actualPath")
 
-        // Probe for content length via a tiny range request.
-        val probeReq = okhttp3.Request.Builder()
-            .url(url)
-            .header("User-Agent", CHROME_UA)
-            .header("Range", "bytes=0-0")
-            .build()
+        // Probe content length. Uses HttpURLConnection (Android native HTTP stack),
+        // matching musike's CapacitorHttp — same TLS/HTTP fingerprint as a real app.
         val contentLength: Long = try {
-            okClient.newCall(probeReq).execute().use { res ->
-                res.header("Content-Range")
-                    ?.substringAfterLast('/')
-                    ?.trim()
-                    ?.toLongOrNull()
-                    ?: res.header("Content-Length")?.toLongOrNull()
+            cdnGet(stream.url, 0L, 0L).let { (code, _, headers) ->
+                if (code !in 200..206) return@let -1L
+                headers["Content-Range"]?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                    ?: headers["Content-Length"]?.toLongOrNull()
                     ?: -1L
             }
         } catch (_: Exception) { -1L }
 
-        if (contentLength > 0) {
-            // Parallel chunk download — 6 threads × 2 MB chunks
-            val chunkSize = 2 * 1024 * 1024L
-            val numChunks = ((contentLength + chunkSize - 1) / chunkSize).toInt()
-            val parallelism = minOf(numChunks, 6)
-            val executor = java.util.concurrent.Executors.newFixedThreadPool(parallelism)
+        try {
+            if (contentLength > 0) {
+                // Parallel chunk download — 6 threads × 2 MB chunks (fast, like aria2c)
+                val chunkSize = 2 * 1024 * 1024L
+                val numChunks = ((contentLength + chunkSize - 1) / chunkSize).toInt()
+                val parallelism = minOf(numChunks, 6)
+                val executor = java.util.concurrent.Executors.newFixedThreadPool(parallelism)
 
-            java.io.RandomAccessFile(dest, "rw").use { raf ->
-                raf.setLength(contentLength)
-                val channel = raf.channel
-                val futures = (0 until numChunks).map { i ->
-                    val start = i * chunkSize
-                    val end = minOf(start + chunkSize - 1, contentLength - 1)
-                    executor.submit<Unit> {
-                        val req = okhttp3.Request.Builder()
-                            .url(url)
-                            .header("User-Agent", CHROME_UA)
-                            .header("Range", "bytes=$start-$end")
-                            .build()
-                        okClient.newCall(req).execute().use { res ->
-                            val bytes = res.body?.bytes()
-                                ?: throw Exception("Empty chunk $i")
+                java.io.RandomAccessFile(dest, "rw").use { raf ->
+                    raf.setLength(contentLength)
+                    val channel = raf.channel
+                    val futures = (0 until numChunks).map { i ->
+                        val start = i * chunkSize
+                        val end = minOf(start + chunkSize - 1, contentLength - 1)
+                        executor.submit<Unit> {
+                            val (code, bytes, _) = cdnGet(stream.url, start, end)
+                            if (code !in 200..206) throw Exception("HTTP $code on chunk $i")
                             channel.write(java.nio.ByteBuffer.wrap(bytes), start)
                         }
                     }
+                    try { futures.forEach { it.get() } }
+                    finally { executor.shutdown() }
                 }
-                try { futures.forEach { it.get() } }
-                finally { executor.shutdown() }
+            } else {
+                // Fallback: single-connection download
+                val (code, bytes, _) = cdnGet(stream.url, -1L, -1L)
+                if (code !in 200..206) throw Exception("HTTP $code")
+                dest.writeBytes(bytes)
             }
-        } else {
-            // Fallback: single-connection stream (e.g. if CDN doesn't advertise length)
-            val req = okhttp3.Request.Builder()
-                .url(url)
-                .header("User-Agent", CHROME_UA)
-                .build()
-            okClient.newCall(req).execute().use { res ->
-                val body = res.body ?: throw Exception("Empty response body")
-                body.byteStream().use { input ->
-                    dest.outputStream().use { out -> input.copyTo(out) }
-                }
-            }
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
+        return actualPath
+    }
+
+    /**
+     * HTTP GET to YouTube CDN using Android's native HttpURLConnection.
+     * range: start=-1 means no Range header (full download).
+     */
+    private data class CdnResponse(val code: Int, val bytes: ByteArray, val headers: Map<String, String>)
+
+    private fun cdnGet(url: String, start: Long, end: Long): CdnResponse {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("User-Agent", CHROME_UA)
+            if (start >= 0) conn.setRequestProperty("Range", "bytes=$start-$end")
+            val code = conn.responseCode
+            val headers = mutableMapOf<String, String>()
+            conn.headerFields.forEach { (k, v) -> if (k != null) headers[k] = v.first() }
+            val bytes = if (code in 200..206) conn.inputStream.readBytes() else ByteArray(0)
+            return CdnResponse(code, bytes, headers)
+        } finally {
+            conn.disconnect()
         }
     }
 
     private fun emitState() {
         val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        val buffering = isDownloading || exoPlayer.playbackState == Player.STATE_BUFFERING
         onStateChange?.invoke(mapOf(
             "isPlaying"    to exoPlayer.isPlaying,
-            "isBuffering"  to (exoPlayer.playbackState == Player.STATE_BUFFERING),
-            "isLoading"    to (exoPlayer.playbackState == Player.STATE_BUFFERING),
+            "isBuffering"  to buffering,
+            "isLoading"    to buffering,
             "position"     to exoPlayer.currentPosition,
             "duration"     to dur,
             // Always include song metadata so Flutter can restore state when

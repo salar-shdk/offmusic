@@ -60,6 +60,7 @@ class _OffMusicAppState extends State<OffMusicApp> {
         Provider<DatabaseService>.value(value: _db),
         Provider<YouTubeService>.value(value: _youtube),
         Provider<CacheService>.value(value: _cache),
+        Provider<AudioPlayerService>.value(value: _audioService),
         ChangeNotifierProvider(
           create: (_) => PlayerProvider(_audioService, _lyrics, _db),
         ),

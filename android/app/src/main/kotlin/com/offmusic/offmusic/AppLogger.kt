@@ -2,7 +2,6 @@ package com.offmusic.offmusic
 
 import android.content.Context
 import android.os.Build
-import android.os.SystemClock
 import java.io.File
 import java.io.FileWriter
 import java.text.SimpleDateFormat
@@ -16,8 +15,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Process-wide, thread-safe file logger.
  *
  * All log calls are enqueued and written by a single background daemon thread
- * so callers are never blocked by I/O.  The log file is kept under 5 MB by
- * discarding the oldest half when the limit is reached.
+ * so callers are never blocked by I/O.  The log file is trimmed to the newest
+ * MAX_LINES lines whenever it grows beyond that limit.
+ *
+ * Log line format:
+ *   "yyyy-MM-dd HH:mm:ss.SSS (+Δms) | L | Tag | [thread] message"
  *
  * Usage:
  *   AppLogger.init(context)         // call once from Application / MainActivity
@@ -29,13 +31,15 @@ object AppLogger {
 
     // ── Config ─────────────────────────────────────────────────────────────
     private const val FILE_NAME    = "offmusic_debug.log"
-    private const val MAX_BYTES    = 5L * 1024 * 1024   // 5 MB
+    private const val MAX_LINES    = 1000
     private val DATE_FMT           = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
     // ── State ──────────────────────────────────────────────────────────────
     @Volatile private var logFile: File? = null
     private val queue   = LinkedBlockingQueue<String>(8192)
     private val running = AtomicBoolean(false)
+    private val startMs = System.currentTimeMillis()
+    @Volatile private var lastLogMs = startMs
 
     // ── Initialisation ─────────────────────────────────────────────────────
 
@@ -74,9 +78,12 @@ object AppLogger {
     // ── Internal ───────────────────────────────────────────────────────────
 
     private fun enqueue(level: String, tag: String, msg: String) {
-        val ts = DATE_FMT.format(Date())
-        val elapsed = SystemClock.elapsedRealtime()
-        val line = "$ts (+${elapsed}ms) | $level | $tag | $msg\n"
+        val now   = System.currentTimeMillis()
+        val delta = now - lastLogMs
+        lastLogMs = now
+        val ts     = DATE_FMT.format(Date(now))
+        val thread = Thread.currentThread().name
+        val line   = "$ts (+${delta}ms) | $level | $tag | [$thread] $msg\n"
         // Mirror to Logcat for IDE viewing (non-blocking)
         android.util.Log.println(
             when (level) {
@@ -84,11 +91,11 @@ object AppLogger {
                 "W" -> android.util.Log.WARN
                 "D" -> android.util.Log.DEBUG
                 else -> android.util.Log.INFO
-            }, "offmusic/$tag", msg
+            }, "offmusic/$tag", "[$thread] $msg"
         )
         if (!queue.offer(line)) {
             // Queue full — drop the message but note it
-            queue.offer("$ts | W | AppLogger | queue full, message dropped\n")
+            queue.offer("$ts (+${delta}ms) | W | AppLogger | [${thread}] queue full, message dropped\n")
         }
     }
 
@@ -115,14 +122,15 @@ object AppLogger {
     private fun writeToFile(line: String) {
         val file = logFile ?: return
         try {
-            // Rotate: when size exceeds MAX_BYTES keep the newest ~half
-            if (file.exists() && file.length() > MAX_BYTES) {
-                val text = file.readText()
-                val cut  = text.indexOf('\n', text.length / 2)
-                val kept = if (cut >= 0) text.substring(cut + 1) else text
-                file.writeText("=== log rotated — older entries discarded ===\n$kept")
-            }
             FileWriter(file, /* append= */ true).use { it.write(line) }
+            // Trim to MAX_LINES: count lines and drop the oldest if over limit
+            if (file.exists()) {
+                val lines = file.readLines()
+                if (lines.size > MAX_LINES) {
+                    val kept = lines.takeLast(MAX_LINES)
+                    file.writeText(kept.joinToString("\n") + "\n")
+                }
+            }
         } catch (e: Exception) {
             android.util.Log.e("AppLogger", "writeToFile failed: ${e.message}")
         }

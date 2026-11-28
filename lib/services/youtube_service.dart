@@ -11,16 +11,33 @@ import '../models/artist.dart';
 /// MethodChannel matching StreamUrlChannel.NAME on the Android side.
 const _kStreamChannel = MethodChannel('com.offmusic.offmusic/stream');
 
+/// A YouTube Music public playlist returned from search results.
+class RemotePlaylist {
+  final String browseId;    // e.g. VLPLxxxx — used for browse API
+  final String title;
+  final String subtitle;    // e.g. "25 songs • Channel Name"
+  final String thumbnailUrl;
+
+  const RemotePlaylist({
+    required this.browseId,
+    required this.title,
+    required this.subtitle,
+    required this.thumbnailUrl,
+  });
+}
+
 class SearchResults {
   final List<Song> songs;
   final List<Album> albums;
   final List<Artist> artists;
+  final List<RemotePlaylist> playlists;
   final String? songsContinuation;
 
   const SearchResults({
     required this.songs,
     required this.albums,
     required this.artists,
+    required this.playlists,
     this.songsContinuation,
   });
 }
@@ -73,9 +90,10 @@ class YouTubeService {
       'https://music.youtube.com/youtubei/v1/browse'
       '?key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-KLET5f07I';
   static const _kMusicClientVersion = '1.20240101.01.00';
-  static const _kSongsFilterParam   = 'EgWKAQIIAWoKEAQQAxAJEAUQCg==';
-  static const _kAlbumsFilterParam  = 'EgWKAQIYAWoKEAQQAxAJEAUQCg==';
-  static const _kArtistsFilterParam = 'EgWKAQIgAWoKEAQQAxAJEAUQCg==';
+  static const _kSongsFilterParam     = 'EgWKAQIIAWoKEAQQAxAJEAUQCg==';
+  static const _kAlbumsFilterParam    = 'EgWKAQIYAWoKEAQQAxAJEAUQCg==';
+  static const _kArtistsFilterParam   = 'EgWKAQIgAWoKEAQQAxAJEAUQCg==';
+  static const _kPlaylistsFilterParam = 'EgWKAQIoAWoKEAQQAxAJEAUQCg==';
 
   // ── Session bootstrapping (Kreate's Store.kt) ────────────────────────────────
 
@@ -133,13 +151,16 @@ class YouTubeService {
     final songsFuture = _searchMusicSongsWithContinuation(query);
     final albumsFuture = _searchAlbumsViaMusicApi(query);
     final artistsFuture = _searchMusicArtists(query);
+    final playlistsFuture = searchPlaylists(query);
     final songs = await songsFuture;
     final albums = await albumsFuture;
     final artists = await artistsFuture;
+    final playlists = await playlistsFuture;
     return SearchResults(
       songs: songs.$1,
       albums: albums,
       artists: artists,
+      playlists: playlists,
       songsContinuation: songs.$2,
     );
   }
@@ -479,27 +500,31 @@ class YouTubeService {
     );
   }
 
-  /// Upgrades a YouTube thumbnail URL to a higher-resolution variant.
+  /// Upgrades a YouTube thumbnail URL to the highest-resolution variant.
   ///
   /// lh3.googleusercontent.com URLs embed the size in the suffix, e.g.
-  /// `=w226-h226-l90-rj`. Replacing it with `=w500-h500-l90-rj` fetches a
-  /// larger image from the same CDN at no extra cost.
+  /// `=w226-h226-l90-rj`. Replacing it with `=w1000-h1000-l90-rj` fetches a
+  /// full-quality image from the same CDN at no extra cost.
   ///
-  /// i.ytimg.com URLs use named quality levels — `hqdefault` is safe and
-  /// widely available at 480×360; `maxresdefault` is higher (1280×720) but
-  /// not guaranteed for every video.
+  /// i.ytimg.com URLs use named quality levels — `maxresdefault` (1280×720)
+  /// is the highest quality. We prefer it and fall back to `hqdefault` only
+  /// via the image widget's error handling on the calling side.
   static String _upgradeThumb(String? url) {
     if (url == null || url.isEmpty) return '';
     if (url.contains('lh3.googleusercontent.com')) {
+      // Replace any =wN-hN (with optional extra params) with max-res variant.
       return url.replaceAllMapped(
-        RegExp(r'=w\d+-h\d+'),
-        (_) => '=w500-h500',
+        RegExp(r'=w\d+-h\d+[^"&\s]*'),
+        (_) => '=w1000-h1000-l90-rj',
       );
     }
     if (url.contains('i.ytimg.com')) {
-      return url
-          .replaceAll('mqdefault.jpg', 'hqdefault.jpg')
-          .replaceAll('sddefault.jpg', 'hqdefault.jpg');
+      // Replace the quality token before .jpg in a single pass to avoid
+      // double-replacing (e.g. maxresdefault.jpg → maxresmaxresdefault.jpg).
+      return url.replaceAllMapped(
+        RegExp(r'/(mqdefault|sddefault|hqdefault|maxresdefault|default)\.jpg'),
+        (_) => '/maxresdefault.jpg',
+      );
     }
     return url;
   }
@@ -592,6 +617,147 @@ class YouTubeService {
       year: year,
       songIds: [],
     );
+  }
+
+  // ── Playlist search + browse (InnerTube) ─────────────────────────────────────
+
+  /// Searches YouTube Music for public community playlists.
+  Future<List<RemotePlaylist>> searchPlaylists(String query) async {
+    try {
+      final data = await _musicSearch(query, _kPlaylistsFilterParam);
+      if (data == null) return [];
+      final playlists = <RemotePlaylist>[];
+      for (final item in _musicShelfItems(data)) {
+        final p = _parseMusicPlaylist(item);
+        if (p != null) playlists.add(p);
+      }
+      return playlists;
+    } catch (e) {
+      debugPrint('[YT] playlist search error: $e');
+      return [];
+    }
+  }
+
+  RemotePlaylist? _parseMusicPlaylist(dynamic raw) {
+    final item = (raw as Map?)
+        ?['musicResponsiveListItemRenderer'] as Map<String, dynamic>?;
+    if (item == null) return null;
+
+    final browseId = _dig(item, [
+      'navigationEndpoint', 'browseEndpoint', 'browseId',
+    ]) as String?;
+    if (browseId == null) return null;
+
+    final cols = item['flexColumns'] as List?;
+    final title = _dig(cols, [
+      0, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs', 0, 'text',
+    ]) as String?;
+    if (title == null) return null;
+
+    // Subtitle: e.g. "Playlist • 42 songs • Channel Name"
+    final subtitleRuns = (_dig(cols, [
+      1, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs',
+    ]) as List?) ?? [];
+    final subtitle = subtitleRuns
+        .map((r) => ((r as Map)['text'] as String? ?? '').trim())
+        .where((t) => t.isNotEmpty && t != '•')
+        .join(' · ');
+
+    final thumbs = _dig(item, [
+      'thumbnail', 'musicThumbnailRenderer', 'thumbnail', 'thumbnails',
+    ]) as List?;
+    final thumb = _upgradeThumb(thumbs?.isNotEmpty == true
+        ? thumbs!.last['url'] as String?
+        : null);
+
+    return RemotePlaylist(
+      browseId: browseId,
+      title: title,
+      subtitle: subtitle,
+      thumbnailUrl: thumb,
+    );
+  }
+
+  /// Fetches songs from a YouTube Music playlist via the InnerTube browse API.
+  /// [browseId] is the `VLPLxxxx` browse ID from playlist search results.
+  Future<List<Song>> getMusicPlaylistSongs(String browseId) async {
+    try {
+      final response = await _httpClient
+          .post(
+            Uri.parse(_kMusicBrowseUrl),
+            headers: _kMusicBrowseHeaders,
+            body: jsonEncode(_musicBrowseBody(browseId)),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode != 200) {
+        debugPrint('[YT] playlist browse HTTP ${response.statusCode}');
+        return [];
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+
+      // Playlist header thumbnail as fallback
+      String playlistThumb = '';
+      for (final headerKey in [
+        'musicImmersiveHeaderRenderer',
+        'musicDetailHeaderRenderer',
+        'musicEditablePlaylistDetailHeaderRenderer',
+      ]) {
+        final thumbs = (_dig(data, [
+              'header', headerKey,
+              'thumbnail', 'musicThumbnailRenderer', 'thumbnail', 'thumbnails',
+            ]) ??
+            _dig(data, [
+              'header', headerKey,
+              'thumbnail', 'croppedSquareThumbnailRenderer', 'thumbnail', 'thumbnails',
+            ])) as List?;
+        if (thumbs != null && thumbs.isNotEmpty) {
+          playlistThumb = _upgradeThumb(thumbs.last['url'] as String?);
+          break;
+        }
+      }
+
+      // YT Music playlists can appear under two different response shapes.
+      // Try all known paths and collect from whichever has content.
+      final candidateSections = <List<dynamic>>[];
+
+      // Shape 1: twoColumnBrowseResultsRenderer → secondaryContents
+      final secondary = _dig(data, [
+        'contents', 'twoColumnBrowseResultsRenderer',
+        'secondaryContents', 'sectionListRenderer', 'contents',
+      ]) as List?;
+      if (secondary != null) candidateSections.add(secondary);
+
+      // Shape 2: singleColumnBrowseResultsRenderer → tabs[0]
+      final single = _dig(data, [
+        'contents', 'singleColumnBrowseResultsRenderer', 'tabs', 0,
+        'tabRenderer', 'content', 'sectionListRenderer', 'contents',
+      ]) as List?;
+      if (single != null) candidateSections.add(single);
+
+      final songs = <Song>[];
+      for (final sections in candidateSections) {
+        for (final section in sections) {
+          // Community playlists use musicPlaylistShelfRenderer;
+          // some use musicShelfRenderer (e.g. auto-generated).
+          final items = ((section['musicPlaylistShelfRenderer']
+                  ?['contents'] as List?) ??
+              (section['musicShelfRenderer']?['contents'] as List?)) ?? [];
+          for (final raw in items) {
+            final song = _parseAlbumSong(raw, playlistThumb)
+                ?? _parseMusicSong(raw);
+            if (song != null) songs.add(song);
+          }
+        }
+        if (songs.isNotEmpty) break; // stop after first shape that yields results
+      }
+
+      debugPrint('[YT] getMusicPlaylistSongs $browseId → ${songs.length} songs');
+      return songs;
+    } catch (e) {
+      debugPrint('[YT] getMusicPlaylistSongs error: $e');
+      return [];
+    }
   }
 
   // ── Album songs (InnerTube browse) ───────────────────────────────────────────

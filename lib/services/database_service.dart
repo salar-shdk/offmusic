@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../models/song.dart';
@@ -14,6 +15,8 @@ class DatabaseService {
 
   static const _playCountsBox = 'play_counts';
   static const _lastPlayedBox = 'last_played';
+  static const _metaBox = 'meta';
+  static const _playlistOrderKey = 'playlist_order';
 
   static Future<void> init() async {
     await Hive.initFlutter();
@@ -28,6 +31,7 @@ class DatabaseService {
       Hive.openBox<Playlist>(_playlistsBox),
       Hive.openBox<int>(_playCountsBox),
       Hive.openBox<int>(_lastPlayedBox),
+      Hive.openBox<dynamic>(_metaBox),
     ]);
   }
 
@@ -136,11 +140,35 @@ class DatabaseService {
     return entries.take(limit).map((e) => e.key).toList();
   }
 
-  Future<void> updateSongCache(String id, String path) async {
+  /// Returns epoch-ms timestamp of when [songId] was last played, or null.
+  int? getLastPlayedMs(String songId) => _lastPlayed.get(songId);
+
+  /// Returns songs scored by a combined recency+playcount signal, highest first.
+  ///
+  /// Score = playCount × exp(−daysSinceLastPlay / 30), which weights recent
+  /// plays heavily while still surfacing all-time favourites. Songs never played
+  /// are excluded. The [nowMs] parameter defaults to the current time and is
+  /// exposed for testing.
+  List<String> getScoredSeedIds({int limit = 10, int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final msPerDay = 86400000.0;
+    final entries = _lastPlayed.keys.map((k) {
+      final id = k as String;
+      final lastMs = _lastPlayed.get(id) ?? 0;
+      final playCount = (_playCounts.get(id) ?? 1).toDouble();
+      final daysSince = (now - lastMs) / msPerDay;
+      final score = playCount * math.exp(-daysSince / 30.0);
+      return MapEntry(id, score);
+    }).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return entries.take(limit).map((e) => e.key).toList();
+  }
+
+  Future<void> updateSongCache(String id, String? path) async {
     final song = _songs.get(id);
     if (song != null) {
-      song.cachedAudioPath = path;
-      song.cachedAt = DateTime.now();
+      song.cachedAudioPath = path?.isNotEmpty == true ? path : null;
+      song.cachedAt = song.cachedAudioPath != null ? DateTime.now() : null;
       await song.save();
     }
   }
@@ -183,8 +211,24 @@ class DatabaseService {
 
   // Playlists
   Box<Playlist> get _playlists => Hive.box<Playlist>(_playlistsBox);
+  Box<dynamic> get _meta => Hive.box<dynamic>(_metaBox);
 
-  List<Playlist> getAllPlaylists() => _playlists.values.toList();
+  List<Playlist> getAllPlaylists() {
+    final all = _playlists.values.toList();
+    final order = (_meta.get(_playlistOrderKey) as List?)?.cast<String>();
+    if (order == null || order.isEmpty) return all;
+    // Sort by saved order; playlists not in the order list go to the end.
+    final indexed = {for (var i = 0; i < order.length; i++) order[i]: i};
+    all.sort((a, b) {
+      final ia = indexed[a.id] ?? order.length;
+      final ib = indexed[b.id] ?? order.length;
+      return ia.compareTo(ib);
+    });
+    return all;
+  }
+
+  Future<void> savePlaylistOrder(List<String> orderedIds) =>
+      _meta.put(_playlistOrderKey, orderedIds);
 
   Playlist? getPlaylist(String id) => _playlists.get(id);
 
@@ -205,6 +249,17 @@ class DatabaseService {
     final pl = _playlists.get(playlistId);
     if (pl != null) {
       pl.songIds.remove(songId);
+      await pl.save();
+    }
+  }
+
+  Future<void> reorderSongsInPlaylist(
+      String playlistId, List<String> newOrder) async {
+    final pl = _playlists.get(playlistId);
+    if (pl != null) {
+      pl.songIds
+        ..clear()
+        ..addAll(newOrder);
       await pl.save();
     }
   }

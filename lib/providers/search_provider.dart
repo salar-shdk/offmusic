@@ -5,7 +5,7 @@ import '../models/album.dart';
 import '../models/artist.dart';
 import '../services/youtube_service.dart';
 
-enum SearchTab { songs, albums, artists }
+enum SearchTab { songs, albums, artists, playlists }
 enum SearchMode { youtubeMusic, youtube }
 
 class SearchProvider extends ChangeNotifier {
@@ -15,6 +15,7 @@ class SearchProvider extends ChangeNotifier {
   List<Song> _songs = [];
   List<Album> _albums = [];
   List<Artist> _artists = [];
+  List<RemotePlaylist> _playlists = [];
   String? _songsContinuation;
 
   // YouTube results
@@ -36,6 +37,7 @@ class SearchProvider extends ChangeNotifier {
   List<Song> get songs => _songs;
   List<Album> get albums => _albums;
   List<Artist> get artists => _artists;
+  List<RemotePlaylist> get playlists => _playlists;
   List<Song> get ytVideos => _ytVideos;
   bool get isLoading => _isLoading;
   bool get isLoadingMore => _isLoadingMore;
@@ -44,9 +46,10 @@ class SearchProvider extends ChangeNotifier {
   String? get error => _error;
   SearchTab get activeTab => _activeTab;
   SearchMode get searchMode => _searchMode;
+  YouTubeService get youtube => _youtube;
   bool get hasResults => _searchMode == SearchMode.youtube
       ? _ytVideos.isNotEmpty
-      : _songs.isNotEmpty || _albums.isNotEmpty || _artists.isNotEmpty;
+      : _songs.isNotEmpty || _albums.isNotEmpty || _artists.isNotEmpty || _playlists.isNotEmpty;
 
   void setActiveTab(SearchTab tab) {
     _activeTab = tab;
@@ -99,6 +102,7 @@ class SearchProvider extends ChangeNotifier {
       _songs = results.songs;
       _albums = results.albums;
       _artists = results.artists;
+      _playlists = results.playlists;
       _songsContinuation = results.songsContinuation;
       _ytVideos = [];
     } catch (e) {
@@ -126,6 +130,7 @@ class SearchProvider extends ChangeNotifier {
       _songs = [];
       _albums = [];
       _artists = [];
+      _playlists = [];
       _songsContinuation = null;
     } catch (e) {
       if (generation != _searchGeneration) return;
@@ -161,6 +166,7 @@ class SearchProvider extends ChangeNotifier {
     _songs = [];
     _albums = [];
     _artists = [];
+    _playlists = [];
     _ytVideos = [];
     _lastQuery = '';
     _error = null;

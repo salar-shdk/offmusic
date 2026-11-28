@@ -11,7 +11,7 @@ import android.os.SystemClock
  * playback independently.
  *
  * Disconnect / resume policy:
- *   When Android Auto disconnects → call [onDisconnect] then pause ExoPlayer.
+ *   When Android Auto disconnects → [onDisconnect] is called and music is paused.
  *   [hasDisconnectedThisSession] is latched to true and never cleared until the
  *   service process restarts. This prevents auto-resume from firing after any
  *   genuine disconnect — the user must press play manually.
@@ -21,7 +21,7 @@ import android.os.SystemClock
  *   the car and plugging in while the app is in the background resumes music,
  *   but parking and coming back does not.
  *
- *   [lastDisconnectMs] is kept for logging purposes only.
+ *   [lastDisconnectMs] is kept for logging / cooldown purposes.
  */
 object PlayerStateStore {
 
@@ -36,6 +36,10 @@ object PlayerStateStore {
     // ── Disconnect tracking ───────────────────────────────────────────────
     /** Elapsed-realtime timestamp of the most recent disconnect (for logging). */
     @Volatile var lastDisconnectMs: Long = 0L
+
+    // ── Android Auto connection state ─────────────────────────────────────
+    /** True while a gearhead client is actively connected. */
+    @Volatile var isAutoConnected: Boolean = false
 
     /**
      * Set to true on the first [onDisconnect] call and never reset.

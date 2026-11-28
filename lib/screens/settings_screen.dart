@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../providers/library_provider.dart';
+import '../services/audio_service.dart';
 import '../services/logger_service.dart';
 import 'all_songs_screen.dart';
 import 'log_viewer_screen.dart';
@@ -142,6 +143,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final lib = context.read<LibraryProvider>();
                 await lib.clearCache();
                 _loadCacheSize();
+              }
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.refresh_rounded),
+            title: const Text('Clear YouTube session'),
+            subtitle: const Text('Resets visitor ID and tokens — use if streaming fails'),
+            onTap: () async {
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (_) => AlertDialog(
+                  title: const Text('Clear YouTube session?'),
+                  content: const Text(
+                      'This resets the YouTube session token. The app will fetch a fresh one on the next stream. Use this if music stops playing.'),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Clear'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirm == true && mounted) {
+                await context.read<AudioPlayerService>().clearYouTubeSession();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('YouTube session cleared')),
+                  );
+                }
               }
             },
           ),

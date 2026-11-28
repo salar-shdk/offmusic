@@ -100,32 +100,30 @@ class HomeProvider extends ChangeNotifier {
 
   /// Builds an ordered seed list from listening history.
   ///
-  /// Priority: recently played (strongest signal — what you've been listening
-  /// to lately) → most played (all-time favorites) → liked songs.
-  /// Downloads are NOT used as seeds because downloading ≠ musical preference.
+  /// Priority:
+  ///   0. Currently playing song (strongest real-time signal)
+  ///   1. Recency+playcount scored seeds (recent favourites with time decay)
+  ///   2. Discovery seed — a liked song not in recent history (avoids echo chamber)
   List<Song> _buildSeeds() {
     final seen = <String>{};
     final seeds = <Song>[];
 
-    // 1. Recently played — up to 5
-    for (final id in _db.getRecentlyPlayedSongIds(limit: 8)) {
+    // 0. Currently playing — highest-relevance seed for in-session picks.
+    final nowSong = _audioService.state.currentSong;
+    if (nowSong != null && seen.add(nowSong.id)) seeds.add(nowSong);
+
+    // 1. Combined recency × play-count scored seeds (up to 8).
+    for (final id in _db.getScoredSeedIds(limit: 12)) {
       final song = _db.getSong(id);
       if (song != null && seen.add(song.id)) seeds.add(song);
-      if (seeds.length >= 5) break;
+      if (seeds.length >= 9) break;
     }
 
-    // 2. Most played — up to 3 additional
-    for (final id in _db.getMostPlayedSongIds(limit: 6)) {
-      final song = _db.getSong(id);
-      if (song != null && seen.add(song.id)) seeds.add(song);
-      if (seeds.length >= 8) break;
-    }
-
-    // 3. Liked songs — up to 2 additional
+    // 2. Discovery seed: a liked song not already in the seed list.
+    // Shuffled so each refresh surfaces a different discovery seed.
     final liked = List<Song>.from(_db.getLikedSongs())..shuffle();
     for (final song in liked) {
-      if (seen.add(song.id)) seeds.add(song);
-      if (seeds.length >= 10) break;
+      if (seen.add(song.id)) { seeds.add(song); break; }
     }
 
     return seeds;

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'layout.dart';
 
 /// Wraps a horizontal scrollable so it is usable with a mouse: on wide
 /// screens it overlays left/right arrow buttons (shown only when there is
@@ -33,7 +34,7 @@ class _ScrollRowState extends State<ScrollRow> {
   }
 
   void _update() {
-    if (mounted) setState(() {});
+    if (mounted && useDesktopLayout(context)) setState(() {});
   }
 
   bool get _canLeft => _controller.hasClients && _controller.offset > 1;
@@ -53,7 +54,9 @@ class _ScrollRowState extends State<ScrollRow> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 840;
+    final wide = useDesktopLayout(context);
+    // Mobile: plain pass-through, identical to the unwrapped list.
+    if (!wide) return widget.builder(_controller);
     return Stack(
       children: [
         widget.builder(_controller),

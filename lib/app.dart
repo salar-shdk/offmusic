@@ -18,10 +18,8 @@ import 'screens/search_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/now_playing_screen.dart';
+import 'widgets/layout.dart';
 import 'widgets/mini_player.dart';
-
-/// Width at which the app switches to the desktop layout.
-const double kWideBreakpoint = 840;
 
 class OffMusicApp extends StatefulWidget {
   const OffMusicApp({super.key});
@@ -131,7 +129,7 @@ class _RootScaffoldState extends State<_RootScaffold> {
     // Handle cold-start link (app opened via a shared link)
     _linkChannel.invokeMethod<String>('getInitialLink').then((url) {
       if (url != null) _handleLink(url);
-    }).catchError((_) {}); // no native link handler on desktop/web
+    }).catchError((_) {}); // no native link handler on desktop
   }
 
   Future<void> _handleLink(String? url) async {
@@ -178,25 +176,18 @@ class _RootScaffoldState extends State<_RootScaffold> {
     }
   }
 
-  static const _destinations = [
-    (Icons.home_outlined, Icons.home_rounded, 'Home'),
-    (Icons.search_outlined, Icons.search_rounded, 'Search'),
-    (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
-    (Icons.settings_outlined, Icons.settings_rounded, 'Settings'),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
+  /// Desktop layout: side navigation, content capped to a readable width,
+  /// and the player bar spanning the bottom. Mobile never takes this path.
+  Widget _buildWide(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    if (width >= kWideBreakpoint) return _buildWide(context, width);
-    return _buildNarrow(context);
-  }
-
-  /// Desktop / tablet layout: side navigation, content capped to a readable
-  /// width, and the player bar spanning the bottom.
-  Widget _buildWide(BuildContext context, double width) {
     final theme = Theme.of(context);
     final extended = width >= 1100;
+    const items = [
+      (Icons.home_outlined, Icons.home_rounded, 'Home'),
+      (Icons.search_outlined, Icons.search_rounded, 'Search'),
+      (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
+      (Icons.settings_outlined, Icons.settings_rounded, 'Settings'),
+    ];
     return Scaffold(
       body: Row(
         children: [
@@ -215,7 +206,7 @@ class _RootScaffoldState extends State<_RootScaffold> {
               ),
             ),
             destinations: [
-              for (final d in _destinations)
+              for (final d in items)
                 NavigationRailDestination(
                   icon: Icon(d.$1),
                   selectedIcon: Icon(d.$2),
@@ -249,7 +240,9 @@ class _RootScaffoldState extends State<_RootScaffold> {
     );
   }
 
-  Widget _buildNarrow(BuildContext context) {
+  @override
+  Widget build(BuildContext context) {
+    if (useDesktopLayout(context)) return _buildWide(context);
     return Scaffold(
       body: Column(
         children: [
@@ -265,13 +258,27 @@ class _RootScaffoldState extends State<_RootScaffold> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
         onDestinationSelected: _onNavTap,
-        destinations: [
-          for (final d in _destinations)
-            NavigationDestination(
-              icon: Icon(d.$1),
-              selectedIcon: Icon(d.$2),
-              label: d.$3,
-            ),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home_rounded),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.search_outlined),
+            selectedIcon: Icon(Icons.search_rounded),
+            label: 'Search',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.library_music_outlined),
+            selectedIcon: Icon(Icons.library_music_rounded),
+            label: 'Library',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings_rounded),
+            label: 'Settings',
+          ),
         ],
       ),
     );

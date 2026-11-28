@@ -73,8 +73,16 @@ class PlayerState {
 /// via MethodChannel + EventChannel. The ExoPlayer is configured identically
 /// to Kreate: OkHttpDataSource + ResolvingDataSource + NewPipeExtractor n-param.
 class AudioPlayerService {
-  static const _method = MethodChannel('com.offmusic.offmusic/player');
+  static const _nativeMethod = MethodChannel('com.offmusic.offmusic/player');
   static const _events = EventChannel('com.offmusic.offmusic/player_events');
+
+  /// True on platforms with no native player (Windows/Linux/macOS): playback
+  /// is done in Dart by [DartPlayerBackend] instead of the native player.
+  static final bool _useDartPlayer = !kIsWeb &&
+      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+  final DartPlayerBackend? _dart = _useDartPlayer ? DartPlayerBackend() : null;
+  /// Native method channel on Android/iOS; the Dart backend on desktop.
+  late final PlayerChannel _method = PlayerChannel(_nativeMethod, _dart);
 
   final DatabaseService _db;
   final CacheService _cache;
@@ -96,41 +104,9 @@ class AudioPlayerService {
   Stream<String> get songCachedStream => _songCachedController.stream;
   PlayerState get state => _state;
 
-  /// True on platforms with no native player (Windows/Linux/macOS): playback
-  /// is handled in Dart by [DartPlayerBackend] instead of the method channel.
-  static final bool _useDartPlayer = !kIsWeb &&
-      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
-  /// Platforms where the native player can't resolve YouTube IDs itself.
-  static final bool _needsResolver = _useDartPlayer || (!kIsWeb && Platform.isIOS);
-  final DartPlayerBackend? _dart = _useDartPlayer ? DartPlayerBackend() : null;
-
-  Future<dynamic> _invoke(String method, [Map<String, dynamic>? args]) async {
-    final dart = _dart;
-    if (dart == null) return _method.invokeMethod(method, args);
-    switch (method) {
-      case 'play':
-        return dart.play(
-          args!,
-          filePath: args['filePath'] as String?,
-          streamUrl: args['streamUrl'] as String?,
-        );
-      case 'pause':
-        return dart.pause();
-      case 'resume':
-        return dart.resume();
-      case 'seek':
-        return dart.seek(Duration(milliseconds: args!['positionMs'] as int));
-      case 'downloadAudio':
-        return dart.download(args!['videoId']!, args['destPath']!);
-      default:
-        return null; // Android Auto etc. — not applicable
-    }
-  }
-
   AudioPlayerService(this._db, this._cache, {Future<String?> Function(String videoId)? streamUrlResolver})
       : _streamUrlResolver = streamUrlResolver {
-    final eventStream = _dart?.events ?? _events.receiveBroadcastStream();
-    _eventSub = eventStream.listen(
+    _eventSub = (_dart?.events ?? _events.receiveBroadcastStream()).listen(
       _onNativeEvent,
       onError: (e) {
         debugPrint('[Audio] event channel error: $e');
@@ -359,19 +335,18 @@ class AudioPlayerService {
       };
       if (cachedPath != null) {
         debugPrint('[Audio] playing from cache: $cachedPath');
-        await _invoke('play', {...meta, 'filePath': cachedPath});
+        await _method.invokeMethod('play', {...meta, 'filePath': cachedPath});
       } else if (_useDartPlayer) {
-        // Desktop: download to the offline cache first (youtube_explode's
-        // own client handles chunking), then play the local file. Same
-        // result as Android's cache-while-playing, and independent of the
-        // audio engine's ability to stream from googlevideo directly.
+        // Desktop: download to the offline cache first, then play the local
+        // file (see DartPlayerBackend.download).
         final destPath = await _cache.getAudioFilePath(song.id);
-        await _invoke('downloadAudio', {'videoId': song.id, 'destPath': destPath});
+        await _method.invokeMethod('downloadAudio',
+            {'videoId': song.id, 'destPath': destPath});
         await _db.updateSongCache(song.id, destPath);
         _songCachedController.add(song.id);
         if (id != _activeLoadId) return; // superseded while downloading
-        await _invoke('play', {...meta, 'filePath': destPath});
-      } else if (_needsResolver) {
+        await _method.invokeMethod('play', {...meta, 'filePath': destPath});
+      } else if (!kIsWeb && Platform.isIOS) {
         // iOS native player cannot resolve YouTube video IDs — resolve here.
         final streamUrl = await _streamUrlResolver?.call(song.id);
         if (id != _activeLoadId) return; // superseded while resolving
@@ -379,10 +354,10 @@ class AudioPlayerService {
           _updateState(_state.copyWith(isLoading: false, error: 'Could not resolve stream URL'));
           return;
         }
-        await _invoke('play', {...meta, 'streamUrl': streamUrl});
+        await _method.invokeMethod('play', {...meta, 'streamUrl': streamUrl});
         if (id == _activeLoadId) _cacheInBackground(song);
       } else {
-        await _invoke('play', meta);
+        await _method.invokeMethod('play', meta);
         // Only cache in background if this load is still the active one.
         if (id == _activeLoadId) _cacheInBackground(song);
       }
@@ -406,13 +381,13 @@ class AudioPlayerService {
     try {
       final destPath = await _cache.getAudioFilePath(song.id);
       final Map<String, String> args = {'videoId': song.id, 'destPath': destPath};
-      if (_needsResolver && !_useDartPlayer) {
+      if (!kIsWeb && Platform.isIOS) {
         final streamUrl = await _streamUrlResolver?.call(song.id);
         if (streamUrl == null || streamUrl.isEmpty) return false;
         args['streamUrl'] = streamUrl;
       }
       // Native returns the actual path used (extension matches stream container).
-      final actualPath = await _invoke('downloadAudio', args) as String?;
+      final actualPath = await _method.invokeMethod<String>('downloadAudio', args);
       await _db.updateSongCache(song.id, actualPath ?? destPath);
       _songCachedController.add(song.id);
       debugPrint('[Audio] cached: ${song.id}');
@@ -428,9 +403,9 @@ class AudioPlayerService {
     AppLog.i('AudioService', 'togglePlay → $action | song=${_state.currentSong?.id?.substring(0, 11) ?? "none"}');
     try {
       if (_state.isPlaying) {
-        await _invoke('pause');
+        await _method.invokeMethod('pause');
       } else {
-        await _invoke('resume');
+        await _method.invokeMethod('resume');
       }
     } catch (e) {
       AppLog.e('AudioService', 'togglePlay error: $e');
@@ -439,7 +414,7 @@ class AudioPlayerService {
 
   Future<void> seek(Duration position) async {
     try {
-      await _invoke('seek', {'positionMs': position.inMilliseconds});
+      await _method.invokeMethod('seek', {'positionMs': position.inMilliseconds});
     } catch (e) {
       debugPrint('[Audio] seek error: $e');
     }
@@ -477,7 +452,7 @@ class AudioPlayerService {
     switch (_state.repeatMode) {
       case RepeatMode.one:
         await seek(Duration.zero);
-        try { await _invoke('resume'); } catch (_) {}
+        try { await _method.invokeMethod('resume'); } catch (_) {}
       case RepeatMode.all:
         await skipNext();
       case RepeatMode.none:
@@ -511,7 +486,7 @@ class AudioPlayerService {
 
   Future<void> setAutoQuickPicks(List<Song> songs) async {
     try {
-      await _invoke('auto_setQuickPicks', {
+      await _method.invokeMethod('auto_setQuickPicks', {
         'songs': songs.take(50).map(_songToAutoMap).toList(),
       });
     } catch (_) {}
@@ -519,7 +494,7 @@ class AudioPlayerService {
 
   Future<void> setAutoLikedSongs(List<Song> songs) async {
     try {
-      await _invoke('auto_setLikedSongs', {
+      await _method.invokeMethod('auto_setLikedSongs', {
         'songs': songs.take(50).map(_songToAutoMap).toList(),
       });
     } catch (_) {}
@@ -527,7 +502,7 @@ class AudioPlayerService {
 
   Future<void> setAutoPlaylists(List<Map<String, dynamic>> playlists) async {
     try {
-      await _invoke('auto_setPlaylists', {
+      await _method.invokeMethod('auto_setPlaylists', {
         'playlists': playlists.take(20).toList(),
       });
     } catch (_) {}
@@ -537,7 +512,7 @@ class AudioPlayerService {
   /// For unsynced lyrics or when clearing, pass an empty list.
   Future<void> setAutoLyrics(List<LyricLine> lines) async {
     try {
-      await _invoke('auto_setLyrics', {
+      await _method.invokeMethod('auto_setLyrics', {
         'lines': lines.map((l) => {
           'ms': l.timestamp.inMilliseconds,
           'text': l.text,
@@ -548,7 +523,7 @@ class AudioPlayerService {
 
   Future<void> setAutoCategories(List<Map<String, dynamic>> categories) async {
     try {
-      await _invoke('auto_setCategories', {
+      await _method.invokeMethod('auto_setCategories', {
         'categories': categories.take(6).toList(),
       });
     } catch (_) {}
@@ -556,13 +531,13 @@ class AudioPlayerService {
 
   Future<void> setAutoAutoplay(bool enabled) async {
     try {
-      await _invoke('auto_setAutoplay', {'enabled': enabled});
+      await _method.invokeMethod('auto_setAutoplay', {'enabled': enabled});
     } catch (_) {}
   }
 
   Future<void> clearYouTubeSession() async {
     try {
-      await _invoke('clearSession');
+      await _method.invokeMethod('clearSession');
     } catch (_) {}
   }
 

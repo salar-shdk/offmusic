@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert' show LineSplitter;
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:just_audio/just_audio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -192,7 +193,7 @@ class DartPlayerBackend {
     try {
       await tmp.parent.create(recursive: true);
       for (final client in [
-        YoutubeApiClient.androidSdkless,
+        YoutubeApiClient.android,
         YoutubeApiClient.androidVr,
         YoutubeApiClient.tv,
       ]) {
@@ -288,5 +289,37 @@ class DartPlayerBackend {
     }
     await _player.dispose();
     await _events.close();
+  }
+}
+
+/// Drop-in for the player [MethodChannel]: on Android/iOS every call goes to
+/// the native player unchanged; on desktop the few playback calls are served
+/// by [DartPlayerBackend] and the rest (Android Auto etc.) are ignored.
+class PlayerChannel {
+  final MethodChannel _native;
+  final DartPlayerBackend? _dart;
+  PlayerChannel(this._native, this._dart);
+
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    final dart = _dart;
+    if (dart == null) return _native.invokeMethod<T>(method, arguments);
+    final args = arguments as Map?;
+    switch (method) {
+      case 'play':
+        await dart.play(
+          Map<String, dynamic>.from(args!),
+          filePath: args['filePath'] as String?,
+          streamUrl: args['streamUrl'] as String?,
+        );
+      case 'pause':
+        await dart.pause();
+      case 'resume':
+        await dart.resume();
+      case 'seek':
+        await dart.seek(Duration(milliseconds: args!['positionMs'] as int));
+      case 'downloadAudio':
+        await dart.download(args!['videoId'] as String, args['destPath'] as String);
+    }
+    return null;
   }
 }

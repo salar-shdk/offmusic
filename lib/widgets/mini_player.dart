@@ -3,6 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
 import '../models/song.dart';
 import '../providers/player_provider.dart';
+import 'layout.dart';
 import '../screens/now_playing_screen.dart' show openNowPlaying;
 
 class MiniPlayer extends StatelessWidget {
@@ -15,11 +16,12 @@ class MiniPlayer extends StatelessWidget {
     if (song == null) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 840;
+    final wide = useDesktopLayout(context);
+    if (!wide) return _buildBar(context, player, song, theme, wide);
     return Center(
       heightFactor: 1,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: wide ? 900 : double.infinity),
+        constraints: const BoxConstraints(maxWidth: 900),
         child: _buildBar(context, player, song, theme, wide),
       ),
     );

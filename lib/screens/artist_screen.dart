@@ -9,6 +9,7 @@ import '../providers/library_provider.dart';
 import '../services/youtube_service.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/album_card.dart';
+import '../widgets/scroll_row.dart';
 import 'album_screen.dart';
 
 class ArtistScreen extends StatefulWidget {
@@ -199,7 +200,8 @@ class _ArtistScreenState extends State<ArtistScreen> {
               SliverToBoxAdapter(
                 child: SizedBox(
                   height: 190,
-                  child: ListView.separated(
+                  child: ScrollRow(builder: (controller) => ListView.separated(
+                    controller: controller,
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     itemCount: _albums.length.clamp(0, _albumPreview),
@@ -217,7 +219,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
                         ),
                       );
                     },
-                  ),
+                  )),
                 ),
               ),
             ],

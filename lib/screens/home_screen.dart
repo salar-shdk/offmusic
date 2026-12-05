@@ -7,6 +7,7 @@ import '../providers/home_provider.dart';
 import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../widgets/section_header.dart';
+import '../widgets/scroll_row.dart';
 import 'category_screen.dart';
 import 'now_playing_screen.dart';
 import 'playlist_screen.dart';
@@ -188,7 +189,8 @@ class _QuickPicksGrid extends StatelessWidget {
 
     return SizedBox(
       height: totalHeight,
-      child: ListView.separated(
+      child: ScrollRow(builder: (controller) => ListView.separated(
+        controller: controller,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: gap),
         itemCount: columns.length,
@@ -206,7 +208,7 @@ class _QuickPicksGrid extends StatelessWidget {
             ],
           );
         },
-      ),
+      )),
     );
   }
 }
@@ -297,7 +299,8 @@ class _PlaylistsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 196,
-      child: ListView.separated(
+      child: ScrollRow(builder: (controller) => ListView.separated(
+        controller: controller,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: playlists.length,
@@ -312,7 +315,7 @@ class _PlaylistsRow extends StatelessWidget {
             onShuffle: songs.isEmpty ? null : () => onShuffle(songs),
           );
         },
-      ),
+      )),
     );
   }
 }
@@ -447,7 +450,8 @@ class _MoodsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 100,
-      child: ListView.separated(
+      child: ScrollRow(builder: (controller) => ListView.separated(
+        controller: controller,
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         itemCount: moods.length,
@@ -456,7 +460,7 @@ class _MoodsRow extends StatelessWidget {
           mood: moods[i],
           onTap: () => onTap(moods[i]),
         ),
-      ),
+      )),
     );
   }
 }

@@ -1,7 +1,7 @@
 name: offmusic
 description: "Stream YouTube Music with offline caching, playlists, lyrics, and more."
 publish_to: 'none'
-version: 1.5.1+16
+version: 1.4.9+16
 
 environment:
   sdk: ^3.11.3

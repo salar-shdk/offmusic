@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../models/song.dart';
 import '../models/lyrics.dart';
 import 'cache_service.dart';
+import 'dart_player_backend.dart';
 import 'database_service.dart';
 import 'logger_service.dart';
 
@@ -72,8 +73,16 @@ class PlayerState {
 /// via MethodChannel + EventChannel. The ExoPlayer is configured identically
 /// to Kreate: OkHttpDataSource + ResolvingDataSource + NewPipeExtractor n-param.
 class AudioPlayerService {
-  static const _method = MethodChannel('com.offmusic.offmusic/player');
+  static const _nativeMethod = MethodChannel('com.offmusic.offmusic/player');
   static const _events = EventChannel('com.offmusic.offmusic/player_events');
+
+  /// True on platforms with no native player (Windows/Linux/macOS): playback
+  /// is done in Dart by [DartPlayerBackend] instead of the native player.
+  static final bool _useDartPlayer = !kIsWeb &&
+      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+  final DartPlayerBackend? _dart = _useDartPlayer ? DartPlayerBackend() : null;
+  /// Native method channel on Android/iOS; the Dart backend on desktop.
+  late final PlayerChannel _method = PlayerChannel(_nativeMethod, _dart);
 
   final DatabaseService _db;
   final CacheService _cache;
@@ -97,7 +106,7 @@ class AudioPlayerService {
 
   AudioPlayerService(this._db, this._cache, {Future<String?> Function(String videoId)? streamUrlResolver})
       : _streamUrlResolver = streamUrlResolver {
-    _eventSub = _events.receiveBroadcastStream().listen(
+    _eventSub = (_dart?.events ?? _events.receiveBroadcastStream()).listen(
       _onNativeEvent,
       onError: (e) {
         debugPrint('[Audio] event channel error: $e');
@@ -323,10 +332,21 @@ class AudioPlayerService {
         'title': song.title,
         'artist': song.artist,
         'thumbnailUrl': song.thumbnailUrl,
+        'durationMs': song.durationSeconds * 1000,
       };
       if (cachedPath != null) {
         debugPrint('[Audio] playing from cache: $cachedPath');
         await _method.invokeMethod('play', {...meta, 'filePath': cachedPath});
+      } else if (_useDartPlayer) {
+        // Desktop: download to the offline cache first, then play the local
+        // file (see DartPlayerBackend.download).
+        final destPath = await _cache.getAudioFilePath(song.id);
+        await _method.invokeMethod('downloadAudio',
+            {'videoId': song.id, 'destPath': destPath});
+        await _db.updateSongCache(song.id, destPath);
+        _songCachedController.add(song.id);
+        if (id != _activeLoadId) return; // superseded while downloading
+        await _method.invokeMethod('play', {...meta, 'filePath': destPath});
       } else if (!kIsWeb && Platform.isIOS) {
         // iOS native player cannot resolve YouTube video IDs — resolve here.
         final streamUrl = await _streamUrlResolver?.call(song.id);
@@ -533,6 +553,7 @@ class AudioPlayerService {
   Future<void> dispose() async {
     _stopPositionTimer();
     await _eventSub?.cancel();
+    await _dart?.dispose();
     await _stateController.close();
     await _songCachedController.close();
   }

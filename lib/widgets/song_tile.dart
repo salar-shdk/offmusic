@@ -12,6 +12,9 @@ class SongTile extends StatelessWidget {
   final int? index;
   final VoidCallback? onMoreTap;
   final VoidCallback? onRemoveFromCache;
+  /// Set when the tile is shown inside a playlist: adds a 'Remove from this
+  /// playlist' entry to the right-click menu.
+  final VoidCallback? onRemoveFromPlaylist;
   final bool showArtwork;
   final bool playlistMode;
 
@@ -22,9 +25,156 @@ class SongTile extends StatelessWidget {
     this.index,
     this.onMoreTap,
     this.onRemoveFromCache,
+    this.onRemoveFromPlaylist,
     this.showArtwork = true,
     this.playlistMode = false,
   });
+
+  RelativeRect _menuPosition(BuildContext context, Offset at) {
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+    return RelativeRect.fromRect(
+      Rect.fromLTWH(at.dx, at.dy, 0, 0),
+      Offset.zero & overlay.size,
+    );
+  }
+
+  /// Right-click menu (desktop): play, queue, like, playlists, download.
+  Future<void> _showContextMenu(BuildContext context, Offset at) async {
+    final player = context.read<PlayerProvider>();
+    final library = context.read<LibraryProvider>();
+    final liked = library.isSongLiked(song.id);
+    final position = _menuPosition(context, at);
+
+    PopupMenuItem<String> item(String value, IconData icon, String label,
+            {Color? color}) =>
+        PopupMenuItem<String>(
+          value: value,
+          height: 40,
+          child: Row(
+            children: [
+              Icon(icon, size: 20, color: color ?? Colors.white70),
+              const SizedBox(width: 12),
+              Text(label, style: TextStyle(color: color)),
+            ],
+          ),
+        );
+
+    final choice = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        item('play', Icons.play_arrow_rounded, 'Play'),
+        item('queue', Icons.queue_music_rounded, 'Add to queue'),
+        const PopupMenuDivider(),
+        item(
+          'like',
+          liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+          liked ? 'Remove from liked songs' : 'Add to liked songs',
+        ),
+        item('playlist', Icons.playlist_add_rounded, 'Add to playlist...'),
+        if (onRemoveFromPlaylist != null)
+          item('removePlaylist', Icons.playlist_remove_rounded,
+              'Remove from this playlist'),
+        const PopupMenuDivider(),
+        if (song.isAvailableOffline)
+          item('removeDownload', Icons.delete_outline_rounded,
+              'Remove download',
+              color: Colors.redAccent)
+        else if (!player.isCaching(song.id))
+          item('download', Icons.download_rounded, 'Download'),
+      ],
+    );
+    if (choice == null || !context.mounted) return;
+
+    switch (choice) {
+      case 'play':
+        player.playSong(song,
+            queue: queue, index: index, playlistMode: playlistMode);
+        openNowPlaying(context);
+      case 'queue':
+        player.addToQueue(song);
+      case 'like':
+        library.toggleSongLike(song);
+      case 'playlist':
+        await _pickPlaylist(context, at);
+      case 'removePlaylist':
+        onRemoveFromPlaylist?.call();
+      case 'download':
+        player.cacheSong(song);
+      case 'removeDownload':
+        if (onRemoveFromCache != null) {
+          onRemoveFromCache!();
+        } else {
+          library.removeSongFromCache(song.id);
+        }
+    }
+  }
+
+  /// Second step of "Add to playlist...": choose a playlist (or create one).
+  Future<void> _pickPlaylist(BuildContext context, Offset at) async {
+    final library = context.read<LibraryProvider>();
+    final position = _menuPosition(context, at);
+    final playlists = library.playlists;
+    final id = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        const PopupMenuItem<String>(
+          value: '__new__',
+          height: 40,
+          child: Row(children: [
+            Icon(Icons.add_rounded, size: 20, color: Colors.white70),
+            SizedBox(width: 12),
+            Text('New playlist...'),
+          ]),
+        ),
+        if (playlists.isNotEmpty) const PopupMenuDivider(),
+        for (final pl in playlists)
+          PopupMenuItem<String>(
+            value: pl.id,
+            height: 40,
+            child: Row(children: [
+              const Icon(Icons.playlist_play_rounded,
+                  size: 20, color: Colors.white70),
+              const SizedBox(width: 12),
+              Flexible(child: Text(pl.name, overflow: TextOverflow.ellipsis)),
+            ]),
+          ),
+      ],
+    );
+    if (id == null || !context.mounted) return;
+    if (id == '__new__') {
+      final controller = TextEditingController();
+      final name = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('New playlist'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: const InputDecoration(hintText: 'Playlist name'),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text),
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      );
+      if (name == null || name.trim().isEmpty) return;
+      final pl = await library.createPlaylist(name.trim());
+      await library.addSongToPlaylist(pl.id, song);
+    } else {
+      await library.addSongToPlaylist(id, song);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +194,7 @@ class SongTile extends StatelessWidget {
             );
         openNowPlaying(context);
       },
+      onSecondaryTapUp: (d) => _showContextMenu(context, d.globalPosition),
       borderRadius: BorderRadius.circular(8),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),

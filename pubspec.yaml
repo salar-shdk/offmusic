@@ -1,7 +1,7 @@
 name: offmusic
 description: "Stream YouTube Music with offline caching, playlists, lyrics, and more."
 publish_to: 'none'
-version: 1.4.9+15
+version: 1.5.1+16
 
 environment:
   sdk: ^3.11.3
@@ -53,6 +53,10 @@ dependencies:
   rxdart: ^0.28.0
   intl: ^0.20.2
   uuid: ^4.5.1
+  just_audio_media_kit: ^2.1.0
+  media_kit_libs_windows_audio: ^1.0.9
+  media_kit_libs_linux: ^1.2.1
+  window_manager: ^0.4.3
 
 dev_dependencies:
   flutter_test:

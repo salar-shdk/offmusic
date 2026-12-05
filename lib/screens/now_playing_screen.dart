@@ -7,6 +7,7 @@ import '../providers/player_provider.dart';
 import '../providers/library_provider.dart';
 import '../services/audio_service.dart' show RepeatMode;
 import '../theme/app_theme.dart';
+import '../widgets/layout.dart';
 import '../widgets/lyrics_view.dart';
 
 /// Opens the Now Playing screen with a slide-up transition.
@@ -82,6 +83,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
 
     final showLyrics = player.showLyrics;
 
+    if (useDesktopLayout(context)) {
+      return _buildDesktop(context, player, library, song);
+    }
+
     return Scaffold(
       body: Container(
         decoration: BoxDecoration(
@@ -156,17 +161,121 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       ),
     );
   }
+
+  /// Desktop: artwork + controls on the left, lyrics on the right.
+  Widget _buildDesktop(BuildContext context, PlayerProvider player,
+      LibraryProvider library, Song? song) {
+    return Scaffold(
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: AppTheme.playerGradient(_dominantColor),
+        ),
+        child: SafeArea(
+          child: Column(
+            children: [
+              _TopBar(
+                onLyricsToggle: player.toggleShowLyrics,
+                showLyrics: true,
+                showLyricsButton: false,
+                song: song,
+              ),
+              if (player.error != null)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.red.withValues(alpha: 0.5)),
+                  ),
+                  child: Text(
+                    player.error!,
+                    style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 5,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 560),
+                          child: Column(
+                            children: [
+                              Expanded(
+                                child: _ArtworkSection(
+                                  song: song,
+                                  isPlaying: player.isPlaying,
+                                  controller: _artworkController,
+                                ),
+                              ),
+                              _SongInfo(
+                                song: song,
+                                isLiked:
+                                    song != null && library.isSongLiked(song.id),
+                                onLike: song != null
+                                    ? () => library.toggleSongLike(song)
+                                    : null,
+                              ),
+                              const SizedBox(height: 8),
+                              _ProgressBar(
+                                position: player.position,
+                                duration: player.duration,
+                                isDragging: _isDragging,
+                                dragValue: _dragValue,
+                                onChanged: (v) => setState(() {
+                                  _isDragging = true;
+                                  _dragValue = v;
+                                }),
+                                onChangeEnd: (v) {
+                                  setState(() => _isDragging = false);
+                                  final ms =
+                                      (v * player.duration.inMilliseconds).round();
+                                  player.seek(Duration(milliseconds: ms));
+                                },
+                              ),
+                              _Controls(player: player),
+                              const SizedBox(height: 8),
+                              _QueueButton(player: player),
+                              const SizedBox(height: 16),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Expanded(
+                      flex: 4,
+                      child: Padding(
+                        padding: EdgeInsets.only(right: 32, bottom: 16),
+                        child: LyricsView(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _TopBar extends StatelessWidget {
   final VoidCallback onLyricsToggle;
   final bool showLyrics;
   final Song? song;
+  /// Hidden on desktop, where lyrics always sit beside the player.
+  final bool showLyricsButton;
 
   const _TopBar({
     required this.onLyricsToggle,
     required this.showLyrics,
     required this.song,
+    this.showLyricsButton = true,
   });
 
   void _showAddToPlaylist(BuildContext context) {
@@ -227,6 +336,7 @@ class _TopBar extends StatelessWidget {
               onPressed: () => _showAddToPlaylist(context),
               color: Colors.white54,
             ),
+          if (showLyricsButton)
           IconButton(
             icon: Icon(
               showLyrics ? Icons.music_note_rounded : Icons.lyrics_rounded,

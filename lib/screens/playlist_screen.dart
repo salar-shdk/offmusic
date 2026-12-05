@@ -114,6 +114,8 @@ class PlaylistScreen extends StatelessWidget {
                         queue: songs,
                         index: i,
                         playlistMode: true,
+                        onRemoveFromPlaylist: () => library
+                            .removeSongFromPlaylist(playlistId, songs[i].id),
                       ),
                     ),
                     ReorderableDragStartListener(

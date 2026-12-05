@@ -332,6 +332,7 @@ class AudioPlayerService {
         'title': song.title,
         'artist': song.artist,
         'thumbnailUrl': song.thumbnailUrl,
+        'durationMs': song.durationSeconds * 1000,
       };
       if (cachedPath != null) {
         debugPrint('[Audio] playing from cache: $cachedPath');

@@ -169,6 +169,10 @@ class DesktopIntegration extends ChangeNotifier {
     if (!_mini) return;
     _mini = false;
     notifyListeners();
+    // setAsFrameless hides the macOS title bar (traffic lights); bring it back.
+    if (Platform.isMacOS) {
+      await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
+    }
     await windowManager.setHasShadow(true);
     await windowManager.setBackgroundColor(const Color(0xFF0D0D0D));
     await windowManager.setMinimumSize(const Size(400, 400));

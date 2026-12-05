@@ -280,7 +280,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const ListTile(
             leading: Icon(Icons.info_outline_rounded),
             title: Text('offmusic'),
-            subtitle: Text('Version 1.4.0'),
+            subtitle: Text('Version 1.4.9'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.new_releases_outlined),
+            title: const Text("What's new"),
+            subtitle: const Text('v1.4.9 — Dec 2026'),
+            trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white38, size: 18),
+            onTap: () => showDialog(
+              context: context,
+              builder: (_) => const _ChangelogDialog(),
+            ),
           ),
           ListTile(
             leading: const Icon(Icons.code_rounded),
@@ -363,6 +373,65 @@ class _SectionTitle extends StatelessWidget {
           letterSpacing: 1.1,
         ),
       ),
+    );
+  }
+}
+
+class _ChangelogDialog extends StatelessWidget {
+  const _ChangelogDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    const entries = [
+      ('v1.4.9', [
+        'Drag-to-reorder playlists in Library',
+        'Drag-to-reorder songs within a playlist',
+      ]),
+      ('v1.4.8', [
+        'Fixed online audio cutting off after ~1 minute',
+        'Download-first playback: full song cached before playing',
+        'Switched to native HTTP stack — no more bot-detection blocks',
+      ]),
+      ('v1.4.4', [
+        'Fixed random pauses with Android Auto & Bluetooth',
+        'Fixed silent audio on car connect',
+        'Removed custom audio-focus code (was fighting ExoPlayer)',
+      ]),
+      ('v1.3.0', [
+        'iOS support',
+        'Android Auto: YouTube search tab',
+      ]),
+    ];
+
+    return AlertDialog(
+      title: const Text("What's new"),
+      content: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (version, changes) in entries) ...[
+              Text(version,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  )),
+              const SizedBox(height: 4),
+              for (final change in changes)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, bottom: 2),
+                  child: Text('• $change'),
+                ),
+              const SizedBox(height: 12),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+      ],
     );
   }
 }

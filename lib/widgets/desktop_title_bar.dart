@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import '../services/desktop_integration.dart';
@@ -60,6 +61,10 @@ class _DesktopTitleBarState extends State<DesktopTitleBar> with WindowListener {
           ),
         );
 
+    // macOS keeps its native traffic-light buttons at the top-left, so leave
+    // room for them and skip the custom minimize / maximize / close.
+    final isMac = Platform.isMacOS;
+
     return Material(
       color: Theme.of(context).scaffoldBackgroundColor,
       child: SizedBox(
@@ -71,12 +76,12 @@ class _DesktopTitleBarState extends State<DesktopTitleBar> with WindowListener {
                 behavior: HitTestBehavior.translucent,
                 onDoubleTap: _toggleMaximize,
                 onPanStart: (_) => windowManager.startDragging(),
-                child: const _Drag(
+                child: _Drag(
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Padding(
-                      padding: EdgeInsets.only(left: 14),
-                      child: Text(
+                      padding: EdgeInsets.only(left: isMac ? 80 : 14),
+                      child: const Text(
                         'offmusic',
                         style: TextStyle(
                           fontSize: 12,
@@ -94,20 +99,23 @@ class _DesktopTitleBarState extends State<DesktopTitleBar> with WindowListener {
               'Widget mode',
               widget.desktop.enterMini,
             ),
-            btn(Icons.remove_rounded, 'Minimize', windowManager.minimize),
-            btn(
-              _maximized
-                  ? Icons.filter_none_rounded
-                  : Icons.crop_square_rounded,
-              _maximized ? 'Restore' : 'Maximize',
-              _toggleMaximize,
-            ),
-            btn(
-              Icons.close_rounded,
-              'Close',
-              windowManager.close,
-              hover: Colors.red,
-            ),
+            if (!isMac) ...[
+              btn(Icons.remove_rounded, 'Minimize', windowManager.minimize),
+              btn(
+                _maximized
+                    ? Icons.filter_none_rounded
+                    : Icons.crop_square_rounded,
+                _maximized ? 'Restore' : 'Maximize',
+                _toggleMaximize,
+              ),
+              btn(
+                Icons.close_rounded,
+                'Close',
+                windowManager.close,
+                hover: Colors.red,
+              ),
+            ] else
+              const SizedBox(width: 8),
           ],
         ),
       ),

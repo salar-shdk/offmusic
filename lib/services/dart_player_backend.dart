@@ -60,12 +60,23 @@ class DartPlayerBackend {
           state == ProcessingState.loading ||
           state == ProcessingState.buffering,
       'position': _player.position.inMilliseconds,
-      'duration': _player.duration?.inMilliseconds ?? 0,
+      'duration': _durationMs(),
       'videoId': _videoId,
       'title': _meta['title'],
       'artist': _meta['artist'],
       'thumbnailUrl': _meta['thumbnailUrl'],
     });
+  }
+
+  /// The player's duration, unless it disagrees with the song's known length
+  /// by more than 10%: AVPlayer reports DASH m4a files (what yt-dlp writes
+  /// without ffmpeg) at about twice their real length.
+  int _durationMs() {
+    final player = _player.duration?.inMilliseconds ?? 0;
+    final known = (_meta['durationMs'] as num?)?.toInt() ?? 0;
+    if (known <= 0) return player;
+    if (player <= 0 || (player - known).abs() > known ~/ 10) return known;
+    return player;
   }
 
   /// Plays either a local [filePath] or a remote [streamUrl].
@@ -131,6 +142,13 @@ class DartPlayerBackend {
     final bundled = File(
         '${File(Platform.resolvedExecutable).parent.path}${Platform.pathSeparator}$exeName');
     if (await bundled.exists()) return bundled.path;
+    // Apps opened from Finder/Dock on macOS don't inherit the shell PATH.
+    if (Platform.isMacOS) {
+      for (final dir in ['/opt/homebrew/bin', '/usr/local/bin']) {
+        final f = File('$dir/$exeName');
+        if (await f.exists()) return f.path;
+      }
+    }
     try {
       final r = await Process.run(exeName, ['--version']);
       if (r.exitCode == 0) return exeName;

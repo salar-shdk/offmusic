@@ -4,60 +4,103 @@
 <h1 align="center">offmusic</h1>
 
 <p align="center">
+  <a href="https://github.com/salar-shdk/offmusic/releases">
+    <img src="https://img.shields.io/github/v/release/salar-shdk/offmusic?label=download" alt="Download">
+  </a>
   <a href="https://buymeacoffee.com/salar_shdk">
     <img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-☕-yellow" alt="Buy Me a Coffee">
   </a>
-  <img src="https://img.shields.io/badge/version-1.4.0-blue" alt="Version">
 </p>
 
+<p align="center">
+  <b>Free music, no account, no ads.</b><br>
+  Android · iPhone · Mac · Windows · Linux
+</p>
 
-A free, open-source music streaming app for Android built with Flutter. Stream any song, build your library, and listen offline — no account required.
+---
 
-## Features
+offmusic is a free, open-source music player. Search for any song, play it, and keep it on your device to listen offline later.
 
-- **Stream anything** — search for songs, albums, and artists powered by YouTube Music
-- **Home & Quick Picks** — personalized recommendations based on your listening history
-- **Smart queue** — plays a song and automatically fills the queue with similar music; extends the queue as you approach the end
-- **Offline / Downloads** — cache songs for playback without an internet connection
-- **Library** — like songs, albums, and artists; create and manage playlists
-- **Lyrics** — synced lyrics displayed on the Now Playing screen
-- **Backup & Restore** — export your entire library to a JSON file and import it on any device
-- **Auto-cleanup** — optionally delete cached audio that hasn't been played in N days
-- **Background playback** — media notification with controls; resumes seamlessly when you reopen the app
-- **Android Auto** — Now fully supports Android Auto
+There is nothing to sign up for. Your library lives on your device and is never sent anywhere.
+
+## Download
+
+Get the latest version for your device from the **[Releases page](https://github.com/salar-shdk/offmusic/releases)**.
+
+- **Android:** download the `.apk` file and open it.
+- **Mac, Windows, Linux:** download the file for your system and install it like any other app.
+- **iPhone:** not on the App Store yet. You can build it yourself with Xcode (see [Building](#building)).
+
+## What it does
+
+**Play anything.** Search for songs, albums and artists, and start listening right away.
+
+**Listen offline.** Songs are saved to your device as you play them, so they keep working without internet.
+
+**Your own library.** Like songs, albums and artists, and make your own playlists.
+
+**Lyrics that follow along.** Open the lyrics while a song plays and they scroll with the music.
+
+**Never run out of music.** When you play a song, offmusic lines up similar songs after it.
+
+**A tiny player on your desktop.** On a computer, shrink offmusic into a small widget that floats above your other windows.
+
+**In the car.** On Android, offmusic works with Android Auto.
+
+**Keep your library safe.** Back up your library to a file and bring it to another device.
 
 ## Screenshots
-<img src="https://github.com/user-attachments/assets/e7282e03-e907-4b67-b0fe-2d367be12a6a" alt="photo_1" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/78302a04-6711-4369-a3fa-64af6765614a" alt="photo_2" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/a8255f57-76af-45e5-b76d-284957a80188" alt="photo_3" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/c93599e5-9833-49db-a709-91de92b1256e" alt="photo_4" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/ae4e4811-acd5-49d0-a50d-ca5c863dcb03" alt="photo_5" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/8467f1cf-c7e0-49a0-97a6-bad2682282a7" alt="photo_6" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/e1fd22dc-ccc0-412a-bb5d-a29a9a40e363" alt="photo_7" width="228" height="640">
-<img src="https://github.com/user-attachments/assets/b91e5eb7-2516-425c-b3f2-4aaed2a2719d" alt="photo_8" width="228" height="640">
 
-## Tech Stack
+### Phone
 
-| Layer | Technology |
-|---|---|
-| UI | Flutter (Dart) |
-| State management | Provider |
-| Audio (Android) | ExoPlayer via custom Kotlin `OffmusicPlayer` |
-| Music data | YouTube Music InnerTube API |
-| Lyrics | `lrclib.net` |
-| Local DB | SQLite via `sqflite` |
-| Image loading | `cached_network_image` |
-| HTTP | `dio` |
+<p align="center">
+  <img src="docs/screenshots/mobile_home.png" alt="Home" width="200">
+  <img src="docs/screenshots/mobile_search.png" alt="Search" width="200">
+  <img src="docs/screenshots/mobile_now_playing.png" alt="Now playing" width="200">
+  <img src="docs/screenshots/mobile_lyrics.png" alt="Lyrics" width="200">
+</p>
+<p align="center">
+  <img src="docs/screenshots/mobile_library.png" alt="Library" width="200">
+  <img src="docs/screenshots/mobile_settings.png" alt="Settings" width="200">
+</p>
+
+### Desktop
+
+<p align="center">
+  <img src="docs/screenshots/desktop_home.png" alt="Home on desktop" width="800">
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop_now_playing.png" alt="Now playing with lyrics on desktop" width="400">
+  <img src="docs/screenshots/desktop_search.png" alt="Search on desktop" width="400">
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop_library.png" alt="Library on desktop" width="400">
+</p>
+
+### Desktop widget
+
+Pick a dark or light style, and switch between a wide, square or slim size. Double-click the widget to change its size.
+
+<p align="center">
+  <img src="docs/screenshots/widget_dark.png" alt="Dark widget" width="380">
+  <img src="docs/screenshots/widget_light.png" alt="Light widget" width="380">
+</p>
+<p align="center">
+  <img src="docs/screenshots/widget_square.png" alt="Square widget" width="240">
+  <img src="docs/screenshots/widget_compact.png" alt="Slim widget" width="400">
+</p>
+
+## Support the project
+
+offmusic is made in spare time and is free for everyone. If you enjoy it, you can [buy the author a coffee](https://buymeacoffee.com/salar_shdk). ☕
+
+## Privacy
+
+offmusic does not collect any personal data. Your library and settings stay on your device. Music comes straight from YouTube.
 
 ## Building
 
-**Requirements**
-
-- Flutter 3.x
-- Android SDK (API 24+)
-- A running Android emulator or physical device
-
-**Steps**
+offmusic is built with [Flutter](https://flutter.dev).
 
 ```bash
 git clone https://github.com/salar-shdk/offmusic.git
@@ -66,37 +109,43 @@ flutter pub get
 flutter run
 ```
 
-To build a release APK:
+To build a release for a specific platform:
 
 ```bash
-flutter build apk --release
+flutter build apk --release     # Android
+flutter build macos --release   # Mac
+flutter build windows --release # Windows
+flutter build linux --release   # Linux
+flutter build ios --release     # iPhone (needs Xcode and a signing team)
 ```
 
-## Architecture
+<details>
+<summary>How it is put together</summary>
+
+| Part | Technology |
+|---|---|
+| App | Flutter (Dart), Provider |
+| Audio on Android | ExoPlayer |
+| Audio on iPhone and desktop | just_audio |
+| Music data | YouTube Music |
+| Lyrics | lrclib.net |
+| Storage | SQLite |
 
 ```
 lib/
-├── models/          # Song, Album, Artist, Playlist
-├── services/        # YouTubeService, AudioPlayerService, CacheService, DatabaseService, LyricsService
-├── providers/       # PlayerProvider, LibraryProvider, HomeProvider, SearchProvider
-├── screens/         # HomeScreen, SearchScreen, LibraryScreen, AlbumScreen, ArtistScreen, SettingsScreen
-├── widgets/         # MiniPlayer, SongTile, AlbumCard, ArtistCard, NowPlayingScreen
-└── theme/           # AppTheme
-
-android/app/src/main/kotlin/
-└── com/offmusic/offmusic/
-    ├── OffmusicPlayer.kt    # ExoPlayer wrapper
-    ├── OffmusicService.kt   # Foreground service for background playback
-    └── PlayerBridge.kt      # Flutter ↔ Kotlin method channel bridge
+├── models/      # Song, Album, Artist, Playlist
+├── services/    # YouTube, audio, cache, database, lyrics
+├── providers/   # Player, library, home, search
+├── screens/     # Home, Search, Library, Album, Artist, Settings
+├── widgets/     # Mini player, song tiles, Now Playing, desktop widget
+└── theme/
 ```
 
-## Privacy
-
-offmusic does not collect or transmit any personal data. All library data is stored locally on your device. Music is streamed directly from YouTube's servers.
+</details>
 
 ## License
 
-MIT — see [LICENSE](LICENSE)
+MIT, see [LICENSE](LICENSE).
 
 ---
 

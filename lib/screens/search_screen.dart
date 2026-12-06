@@ -121,6 +121,12 @@ class _SearchScreenState extends State<SearchScreen>
               if (search.hasResults && !isYtMode)
                 TabBar(
                   controller: _tabController,
+                  // The four tabs with counts don't fit a phone's width:
+                  // scroll them there instead of cutting the labels off.
+                  isScrollable: MediaQuery.sizeOf(context).width < 600,
+                  tabAlignment: MediaQuery.sizeOf(context).width < 600
+                      ? TabAlignment.start
+                      : null,
                   tabs: [
                     Tab(
                       child: Row(

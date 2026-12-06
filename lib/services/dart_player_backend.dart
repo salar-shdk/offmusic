@@ -80,9 +80,9 @@ class DartPlayerBackend {
     return player;
   }
 
-  static const _macChannel = MethodChannel('offmusic/macos_audio');
+  static const _avChannel = MethodChannel('offmusic/avfoundation');
 
-  /// macOS only: returns a path AVPlayer can play properly.
+  /// macOS / iOS: returns a path AVPlayer can play properly.
   ///
   /// YouTube audio is MP4 but is cached under a `.mp3` name, and AVPlayer
   /// picks the parser from the extension: a regular MP4 named `.mp3` won't
@@ -90,8 +90,8 @@ class DartPlayerBackend {
   /// length, and after a seek it reports the end of the song, so the queue
   /// skips ahead. So once per file: rewrite fragmented MP4 into `<id>.m4a`
   /// (passthrough export, no re-encoding), or just rename a regular one, and
-  /// tell [AudioPlayerService] the new path via a `streamCached` event.
-  Future<String> _prepareMacFile(String path) async {
+  /// the caller must store the new path if it differs.
+  static Future<String> prepareForAvPlayer(String path) async {
     try {
       final boxes = await _topLevelMp4Boxes(path);
       if (boxes.isEmpty || boxes.first != 'ftyp') return path; // not MP4
@@ -101,7 +101,7 @@ class DartPlayerBackend {
           : '${path.substring(0, path.lastIndexOf('.'))}.m4a';
       if (!fragmented && m4a == path) return path;
       if (fragmented) {
-        final ok = await _macChannel.invokeMethod<bool>(
+        final ok = await _avChannel.invokeMethod<bool>(
             'remuxToM4a', {'src': path, 'dst': m4a}).timeout(
             const Duration(seconds: 30));
         if (ok != true) throw StateError('remux failed');
@@ -110,9 +110,6 @@ class DartPlayerBackend {
       }
       debugPrint('[DartPlayer] prepared for AVPlayer '
           '(${fragmented ? 'remuxed' : 'renamed'}): $m4a');
-      if (_videoId != null && m4a != path) {
-        _events.add({'command': 'streamCached', 'videoId': _videoId, 'filePath': m4a});
-      }
       return m4a;
     } catch (e) {
       debugPrint('[DartPlayer] could not prepare $path, playing as is: $e');
@@ -161,7 +158,11 @@ class DartPlayerBackend {
     try {
       if (filePath != null) {
         final path =
-            Platform.isMacOS ? await _prepareMacFile(filePath) : filePath;
+            Platform.isMacOS ? await prepareForAvPlayer(filePath) : filePath;
+        if (path != filePath && _videoId != null) {
+          // Tell AudioPlayerService the file moved (<id>.mp3 → <id>.m4a).
+          _events.add({'command': 'streamCached', 'videoId': _videoId, 'filePath': path});
+        }
         await _player.setFilePath(path);
       } else if (streamUrl != null) {
         await _player.setUrl(streamUrl);
@@ -188,7 +189,7 @@ class DartPlayerBackend {
 
   /// Downloads audio for [videoId] into [destPath].
   /// Priority: yt-dlp (bundled / system / auto-downloaded) → youtube_explode_dart.
-  Future<void> download(String videoId, String destPath) async {
+  static Future<void> download(String videoId, String destPath) async {
     final ytdlp = await _findYtDlp();
     if (ytdlp != null) {
       try {
@@ -202,7 +203,8 @@ class DartPlayerBackend {
   }
 
   /// yt-dlp binary: bundled > common system paths > PATH > auto-download.
-  Future<String?> _findYtDlp() async {
+  static Future<String?> _findYtDlp() async {
+    if (Platform.isIOS) return null; // iOS can't run other programs
     final exeName = Platform.isWindows ? 'yt-dlp.exe' : 'yt-dlp';
 
     // 1. Bundled next to the executable (Windows: tools/yt-dlp.exe; Linux AppImage)
@@ -235,7 +237,7 @@ class DartPlayerBackend {
   }
 
   /// Downloads yt-dlp from GitHub Releases into the app support directory.
-  Future<String?> _autoDownloadYtDlp() async {
+  static Future<String?> _autoDownloadYtDlp() async {
     try {
       final supportDir = await getApplicationSupportDirectory();
       final exeName = Platform.isWindows ? 'yt-dlp.exe' : 'yt-dlp';
@@ -288,7 +290,7 @@ class DartPlayerBackend {
 
   /// yt-dlp tracks YouTube's changes (PO tokens, signature rotation) far
   /// more closely than any pure-Dart library, so it is the preferred source.
-  Future<void> _downloadWithYtDlp(
+  static Future<void> _downloadWithYtDlp(
       String exe, String videoId, String destPath) async {
     // yt-dlp picks the extension itself (m4a/webm), so give it a template
     // and find the result afterwards.
@@ -334,7 +336,7 @@ class DartPlayerBackend {
     }
   }
 
-  Future<void> _downloadWithExplode(String videoId, String destPath) async {
+  static Future<void> _downloadWithExplode(String videoId, String destPath) async {
     final yt = YoutubeExplode();
     final tmp = File('$destPath.part');
     Object? lastError;
@@ -396,7 +398,7 @@ class DartPlayerBackend {
   /// cancelling youtube_explode's generator-based stream blocks until its
   /// pending HTTP request returns, which for a stalled stream is never, so
   /// `Stream.timeout` alone would hang forever.
-  Future<int> _copyWithStallTimeout(
+  static Future<int> _copyWithStallTimeout(
       Stream<List<int>> src, IOSink sink, Duration stall) {
     final done = Completer<int>();
     var received = 0;
@@ -466,7 +468,7 @@ class PlayerChannel {
       case 'seek':
         await dart.seek(Duration(milliseconds: args!['positionMs'] as int));
       case 'downloadAudio':
-        await dart.download(args!['videoId'] as String, args['destPath'] as String);
+        await DartPlayerBackend.download(args!['videoId'] as String, args['destPath'] as String);
     }
     return null;
   }

@@ -87,14 +87,17 @@ class AudioPlayerService {
   /// downloader and the native player plays the local file, as on desktop.
   static final bool _isIOS = !kIsWeb && Platform.isIOS;
 
-  /// Downloads [videoId] into [destPath]: in Dart on desktop and iOS, by the
-  /// native layer on Android.
-  Future<void> _downloadAudio(String videoId, String destPath) {
-    if (_useDartPlayer || _isIOS) {
-      return DartPlayerBackend.download(videoId, destPath);
+  /// Downloads [videoId] and returns the actual file path: in Dart on
+  /// desktop, by the native layer (same resolver + range download) on
+  /// Android and iOS.
+  Future<String> _downloadAudio(String videoId, String destPath) async {
+    if (_useDartPlayer) {
+      await DartPlayerBackend.download(videoId, destPath);
+      return destPath;
     }
-    return _method.invokeMethod('downloadAudio',
+    final actual = await _nativeMethod.invokeMethod<String>('downloadAudio',
         {'videoId': videoId, 'destPath': destPath});
+    return actual ?? destPath;
   }
 
   /// iOS: makes a cached file playable by AVPlayer (see
@@ -385,11 +388,11 @@ class AudioPlayerService {
         } else {
           // No prefetch was running (or it failed) — download now.
           final destPath = await _cache.getAudioFilePath(song.id);
-          await _downloadAudio(song.id, destPath);
-          await _db.updateSongCache(song.id, destPath);
+          final actualPath = await _downloadAudio(song.id, destPath);
+          await _db.updateSongCache(song.id, actualPath);
           _songCachedController.add(song.id);
           if (id != _activeLoadId) return; // superseded while downloading
-          final path = await _playableFile(song.id, destPath);
+          final path = await _playableFile(song.id, actualPath);
           if (id != _activeLoadId) return;
           await _method.invokeMethod('play', {...meta, 'filePath': path});
         }
@@ -447,13 +450,8 @@ class AudioPlayerService {
     try {
       final destPath = await _cache.getAudioFilePath(song.id);
       String? actualPath;
-      if (_useDartPlayer || _isIOS) {
-        await _downloadAudio(song.id, destPath);
-      } else {
-        // Native returns the actual path used (extension matches stream container).
-        actualPath = await _method.invokeMethod<String>('downloadAudio',
-            {'videoId': song.id, 'destPath': destPath});
-      }
+      // Returns the actual path used (extension matches stream container).
+      actualPath = await _downloadAudio(song.id, destPath);
       await _db.updateSongCache(song.id, actualPath ?? destPath);
       _songCachedController.add(song.id);
       debugPrint('[Audio] cached: ${song.id}');

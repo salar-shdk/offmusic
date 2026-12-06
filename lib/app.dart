@@ -44,11 +44,7 @@ class _OffMusicAppState extends State<OffMusicApp> {
     _db = DatabaseService();
     _cache = CacheService(_db);
     _youtube = YouTubeService();
-    _audioService = AudioPlayerService(
-      _db,
-      _cache,
-      streamUrlResolver: _youtube.getStreamUrl,
-    );
+    _audioService = AudioPlayerService(_db, _cache);
     _lyrics = LyricsService();
   }
 

@@ -81,14 +81,36 @@ class AudioPlayerService {
   static final bool _useDartPlayer = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
   final DartPlayerBackend? _dart = _useDartPlayer ? DartPlayerBackend() : null;
+
+  /// iOS: the native player can't stream YouTube links reliably (they are
+  /// refused or cut off), so songs are downloaded first with the shared Dart
+  /// downloader and the native player plays the local file, as on desktop.
+  static final bool _isIOS = !kIsWeb && Platform.isIOS;
+
+  /// Downloads [videoId] into [destPath]: in Dart on desktop and iOS, by the
+  /// native layer on Android.
+  Future<void> _downloadAudio(String videoId, String destPath) {
+    if (_useDartPlayer || _isIOS) {
+      return DartPlayerBackend.download(videoId, destPath);
+    }
+    return _method.invokeMethod('downloadAudio',
+        {'videoId': videoId, 'destPath': destPath});
+  }
+
+  /// iOS: makes a cached file playable by AVPlayer (see
+  /// DartPlayerBackend.prepareForAvPlayer) and stores its new path.
+  /// macOS does this inside DartPlayerBackend.play; elsewhere a no-op.
+  Future<String> _playableFile(String videoId, String path) async {
+    if (!_isIOS) return path;
+    final ready = await DartPlayerBackend.prepareForAvPlayer(path);
+    if (ready != path) await _db.updateSongCache(videoId, ready);
+    return ready;
+  }
   /// Native method channel on Android/iOS; the Dart backend on desktop.
   late final PlayerChannel _method = PlayerChannel(_nativeMethod, _dart);
 
   final DatabaseService _db;
   final CacheService _cache;
-  /// iOS only: called with a videoId, must return a resolved stream URL.
-  /// On Android this is null — the native layer resolves URLs internally.
-  final Future<String?> Function(String videoId)? _streamUrlResolver;
 
   final _stateController = StreamController<PlayerState>.broadcast();
   final _songCachedController = StreamController<String>.broadcast();
@@ -107,8 +129,7 @@ class AudioPlayerService {
   Stream<String> get songCachedStream => _songCachedController.stream;
   PlayerState get state => _state;
 
-  AudioPlayerService(this._db, this._cache, {Future<String?> Function(String videoId)? streamUrlResolver})
-      : _streamUrlResolver = streamUrlResolver {
+  AudioPlayerService(this._db, this._cache) {
     _eventSub = (_dart?.events ?? _events.receiveBroadcastStream()).listen(
       _onNativeEvent,
       onError: (e) {
@@ -339,8 +360,10 @@ class AudioPlayerService {
       };
       if (cachedPath != null) {
         debugPrint('[Audio] playing from cache: $cachedPath');
-        await _method.invokeMethod('play', {...meta, 'filePath': cachedPath});
-      } else if (_useDartPlayer) {
+        final path = await _playableFile(song.id, cachedPath);
+        if (id != _activeLoadId) return;
+        await _method.invokeMethod('play', {...meta, 'filePath': path});
+      } else if (_useDartPlayer || _isIOS) {
         // If a background prefetch for this song is already running, wait for
         // it instead of starting a conflicting second yt-dlp process (both
         // would write to the same temp file, causing corruption / failure).
@@ -356,27 +379,20 @@ class AudioPlayerService {
 
         if (preloadedPath != null) {
           debugPrint('[Audio] prefetch ready: $preloadedPath');
-          await _method.invokeMethod('play', {...meta, 'filePath': preloadedPath});
+          final path = await _playableFile(song.id, preloadedPath);
+          if (id != _activeLoadId) return;
+          await _method.invokeMethod('play', {...meta, 'filePath': path});
         } else {
           // No prefetch was running (or it failed) — download now.
           final destPath = await _cache.getAudioFilePath(song.id);
-          await _method.invokeMethod('downloadAudio',
-              {'videoId': song.id, 'destPath': destPath});
+          await _downloadAudio(song.id, destPath);
           await _db.updateSongCache(song.id, destPath);
           _songCachedController.add(song.id);
           if (id != _activeLoadId) return; // superseded while downloading
-          await _method.invokeMethod('play', {...meta, 'filePath': destPath});
+          final path = await _playableFile(song.id, destPath);
+          if (id != _activeLoadId) return;
+          await _method.invokeMethod('play', {...meta, 'filePath': path});
         }
-      } else if (!kIsWeb && Platform.isIOS) {
-        // iOS native player cannot resolve YouTube video IDs — resolve here.
-        final streamUrl = await _streamUrlResolver?.call(song.id);
-        if (id != _activeLoadId) return; // superseded while resolving
-        if (streamUrl == null || streamUrl.isEmpty) {
-          _updateState(_state.copyWith(isLoading: false, error: 'Could not resolve stream URL'));
-          return;
-        }
-        await _method.invokeMethod('play', {...meta, 'streamUrl': streamUrl});
-        if (id == _activeLoadId) _cacheInBackground(song);
       } else {
         await _method.invokeMethod('play', meta);
         // Only cache in background if this load is still the active one.
@@ -430,14 +446,14 @@ class AudioPlayerService {
     if (song.isAvailableOffline) return true;
     try {
       final destPath = await _cache.getAudioFilePath(song.id);
-      final Map<String, String> args = {'videoId': song.id, 'destPath': destPath};
-      if (!kIsWeb && Platform.isIOS) {
-        final streamUrl = await _streamUrlResolver?.call(song.id);
-        if (streamUrl == null || streamUrl.isEmpty) return false;
-        args['streamUrl'] = streamUrl;
+      String? actualPath;
+      if (_useDartPlayer || _isIOS) {
+        await _downloadAudio(song.id, destPath);
+      } else {
+        // Native returns the actual path used (extension matches stream container).
+        actualPath = await _method.invokeMethod<String>('downloadAudio',
+            {'videoId': song.id, 'destPath': destPath});
       }
-      // Native returns the actual path used (extension matches stream container).
-      final actualPath = await _method.invokeMethod<String>('downloadAudio', args);
       await _db.updateSongCache(song.id, actualPath ?? destPath);
       _songCachedController.add(song.id);
       debugPrint('[Audio] cached: ${song.id}');

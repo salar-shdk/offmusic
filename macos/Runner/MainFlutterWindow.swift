@@ -18,7 +18,7 @@ class MainFlutterWindow: NSWindow {
     // Rewrites fragmented (DASH) m4a files as regular m4a; see
     // DartPlayerBackend._fixFragmentedMp4.
     FlutterMethodChannel(
-      name: "offmusic/macos_audio",
+      name: "offmusic/avfoundation",
       binaryMessenger: flutterViewController.engine.binaryMessenger
     ).setMethodCallHandler { call, result in
       let args = call.arguments as? [String: Any]

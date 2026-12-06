@@ -44,6 +44,24 @@ class OffmusicPlugin: NSObject {
             binaryMessenger: messenger
         ).setStreamHandler(self)
 
+        // Rewrites fragmented (DASH) m4a downloads as regular m4a, which
+        // AVPlayer can seek in; see DartPlayerBackend.prepareForAvPlayer.
+        FlutterMethodChannel(
+            name: "offmusic/avfoundation",
+            binaryMessenger: messenger
+        ).setMethodCallHandler { call, result in
+            let args = call.arguments as? [String: Any]
+            guard call.method == "remuxToM4a",
+                  let src = args?["src"] as? String,
+                  let dst = args?["dst"] as? String else {
+                result(FlutterMethodNotImplemented)
+                return
+            }
+            OffmusicPlugin.remuxToM4a(src: src, dst: dst) { ok in
+                DispatchQueue.main.async { result(ok) }
+            }
+        }
+
         configureAudioSession()
         configureRemoteControls()
 
@@ -65,11 +83,10 @@ class OffmusicPlugin: NSObject {
 
     private func configureAudioSession() {
         do {
-            try AVAudioSession.sharedInstance().setCategory(
-                .playback,
-                mode: .default,
-                options: [.allowBluetooth, .allowBluetoothA2DP]
-            )
+            // No Bluetooth options: they only apply to .playAndRecord, and iOS
+            // rejects them with .playback (-50). Playback routes to Bluetooth
+            // (A2DP) speakers and headphones without them.
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             print("[OffmusicPlugin] AVAudioSession error: \(error)")
@@ -361,6 +378,41 @@ class OffmusicPlugin: NSObject {
         if !pos.isNaN { info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = pos }
         info[MPNowPlayingInfoPropertyPlaybackRate] = player?.rate ?? 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    // ── Remux ──────────────────────────────────────────────────────────────
+
+    /// Passthrough export (no re-encoding) of `src` into `dst` (.m4a), then
+    /// delete `src`. `dst` only appears once the export is complete.
+    static func remuxToM4a(src: String, dst: String, completion: @escaping (Bool) -> Void) {
+        let srcURL = URL(fileURLWithPath: src)
+        let dstURL = URL(fileURLWithPath: dst)
+        let tmp = URL(fileURLWithPath: dst + ".part.m4a")
+        try? FileManager.default.removeItem(at: tmp)
+        guard let export = AVAssetExportSession(
+            asset: AVURLAsset(url: srcURL), presetName: AVAssetExportPresetPassthrough
+        ) else {
+            completion(false)
+            return
+        }
+        export.outputURL = tmp
+        export.outputFileType = .m4a
+        export.exportAsynchronously {
+            guard export.status == .completed else {
+                try? FileManager.default.removeItem(at: tmp)
+                completion(false)
+                return
+            }
+            do {
+                try? FileManager.default.removeItem(at: dstURL)
+                try FileManager.default.moveItem(at: tmp, to: dstURL)
+                if srcURL != dstURL { try? FileManager.default.removeItem(at: srcURL) }
+                completion(true)
+            } catch {
+                try? FileManager.default.removeItem(at: tmp)
+                completion(false)
+            }
+        }
     }
 
     // ── Download ───────────────────────────────────────────────────────────

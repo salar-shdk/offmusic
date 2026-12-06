@@ -80,6 +80,76 @@ class DartPlayerBackend {
     return player;
   }
 
+  static const _macChannel = MethodChannel('offmusic/macos_audio');
+
+  /// macOS only: returns a path AVPlayer can play properly.
+  ///
+  /// YouTube audio is MP4 but is cached under a `.mp3` name, and AVPlayer
+  /// picks the parser from the extension: a regular MP4 named `.mp3` won't
+  /// load at all. It is also fragmented (DASH), which AVPlayer misreads: wrong
+  /// length, and after a seek it reports the end of the song, so the queue
+  /// skips ahead. So once per file: rewrite fragmented MP4 into `<id>.m4a`
+  /// (passthrough export, no re-encoding), or just rename a regular one, and
+  /// tell [AudioPlayerService] the new path via a `streamCached` event.
+  Future<String> _prepareMacFile(String path) async {
+    try {
+      final boxes = await _topLevelMp4Boxes(path);
+      if (boxes.isEmpty || boxes.first != 'ftyp') return path; // not MP4
+      final fragmented = boxes.contains('sidx') || boxes.contains('moof');
+      final m4a = path.toLowerCase().endsWith('.m4a')
+          ? path
+          : '${path.substring(0, path.lastIndexOf('.'))}.m4a';
+      if (!fragmented && m4a == path) return path;
+      if (fragmented) {
+        final ok = await _macChannel.invokeMethod<bool>(
+            'remuxToM4a', {'src': path, 'dst': m4a}).timeout(
+            const Duration(seconds: 30));
+        if (ok != true) throw StateError('remux failed');
+      } else {
+        await File(path).rename(m4a);
+      }
+      debugPrint('[DartPlayer] prepared for AVPlayer '
+          '(${fragmented ? 'remuxed' : 'renamed'}): $m4a');
+      if (_videoId != null && m4a != path) {
+        _events.add({'command': 'streamCached', 'videoId': _videoId, 'filePath': m4a});
+      }
+      return m4a;
+    } catch (e) {
+      debugPrint('[DartPlayer] could not prepare $path, playing as is: $e');
+      return path;
+    }
+  }
+
+  /// Types of the first top-level MP4 boxes (`ftyp`, `moov`, `sidx`, ...).
+  static Future<List<String>> _topLevelMp4Boxes(String path) async {
+    final types = <String>[];
+    final f = await File(path).open();
+    try {
+      final len = await f.length();
+      var pos = 0;
+      for (var i = 0; i < 16 && pos + 8 <= len; i++) {
+        await f.setPosition(pos);
+        final h = await f.read(16);
+        if (h.length < 8) break;
+        var size = (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+        final type = String.fromCharCodes(h.sublist(4, 8));
+        if (!RegExp(r'^[a-z0-9 ]{4}$').hasMatch(type)) break;
+        types.add(type);
+        if (size == 1 && h.length >= 16) {
+          size = 0;
+          for (var b = 8; b < 16; b++) {
+            size = size * 256 + h[b];
+          }
+        }
+        if (size < 8) break; // 0 = to end of file
+        pos += size;
+      }
+    } finally {
+      await f.close();
+    }
+    return types;
+  }
+
   /// Plays either a local [filePath] or a remote [streamUrl].
   Future<void> play(Map<String, dynamic> meta,
       {String? filePath, String? streamUrl}) async {
@@ -90,7 +160,9 @@ class DartPlayerBackend {
     _emit(playing: false);
     try {
       if (filePath != null) {
-        await _player.setFilePath(filePath);
+        final path =
+            Platform.isMacOS ? await _prepareMacFile(filePath) : filePath;
+        await _player.setFilePath(path);
       } else if (streamUrl != null) {
         await _player.setUrl(streamUrl);
       } else {

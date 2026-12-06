@@ -48,7 +48,7 @@ class DesktopIntegration extends ChangeNotifier {
 
   DesktopIntegration(this._player) {
     _player.addListener(_onPlayer);
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isLinux) {
       _channel.setMethodCallHandler((call) async {
         if (call.method == 'button') _onButton(call.arguments as String?);
       });
@@ -88,7 +88,7 @@ class DesktopIntegration extends ChangeNotifier {
   }
 
   void _onPlayer() {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows && !Platform.isLinux) return;
     final song = _player.currentSong;
     if (song?.id != _sentSongId) {
       _sentSongId = song?.id;
@@ -155,7 +155,9 @@ class DesktopIntegration extends ChangeNotifier {
     await windowManager.setMinimumSize(const Size(200, 80));
     await windowManager.setAsFrameless();
     await windowManager.setBackgroundColor(Colors.transparent);
-    await windowManager.setHasShadow(false);
+    if (Platform.isMacOS) await windowManager.setHasShadow(false);
+    await windowManager.setAlwaysOnTop(true);
+    await windowManager.setSkipTaskbar(true);
     // The first resize right after dropping the frame is sometimes ignored on
     // Windows, so apply it again once the frame change has settled.
     await windowManager.setSize(_miniSize.size);
@@ -169,11 +171,13 @@ class DesktopIntegration extends ChangeNotifier {
     if (!_mini) return;
     _mini = false;
     notifyListeners();
+    await windowManager.setAlwaysOnTop(false);
+    await windowManager.setSkipTaskbar(false);
     // setAsFrameless hides the macOS title bar (traffic lights); bring it back.
     if (Platform.isMacOS) {
       await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
     }
-    await windowManager.setHasShadow(true);
+    if (Platform.isMacOS) await windowManager.setHasShadow(true);
     await windowManager.setBackgroundColor(const Color(0xFF0D0D0D));
     await windowManager.setMinimumSize(const Size(400, 400));
     if (_normalSize != null) await windowManager.setSize(_normalSize!);

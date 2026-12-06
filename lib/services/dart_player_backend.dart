@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:just_audio/just_audio.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 /// Pure-Dart playback used on platforms without the native Android/iOS
@@ -113,16 +114,8 @@ class DartPlayerBackend {
 
   Future<void> seek(Duration position) => _player.seek(position);
 
-  /// Downloads an audio stream of [videoId] into [destPath] with
-  /// youtube_explode's own stream client (direct InnerTube URLs are cut off
-  /// with HTTP 403 after ~1 MiB without a PO token, so they can't be fetched
-  /// by hand).
-  ///
-  /// YouTube lets an Android-style client fetch only one stream per manifest
-  /// and stalls the rest, and some clients fail on some videos. So each
-  /// attempt gets a fresh manifest from the next client and a short stall
-  /// timeout. Written to a `.part` file and renamed on completion so a
-  /// partial download is never seen as cached.
+  /// Downloads audio for [videoId] into [destPath].
+  /// Priority: yt-dlp (bundled / system / auto-downloaded) → youtube_explode_dart.
   Future<void> download(String videoId, String destPath) async {
     final ytdlp = await _findYtDlp();
     if (ytdlp != null) {
@@ -136,24 +129,89 @@ class DartPlayerBackend {
     await _downloadWithExplode(videoId, destPath);
   }
 
-  /// yt-dlp next to the app (bundled), else on PATH. Null if not found.
+  /// yt-dlp binary: bundled > common system paths > PATH > auto-download.
   Future<String?> _findYtDlp() async {
     final exeName = Platform.isWindows ? 'yt-dlp.exe' : 'yt-dlp';
+
+    // 1. Bundled next to the executable (Windows: tools/yt-dlp.exe; Linux AppImage)
     final bundled = File(
         '${File(Platform.resolvedExecutable).parent.path}${Platform.pathSeparator}$exeName');
     if (await bundled.exists()) return bundled.path;
-    // Apps opened from Finder/Dock on macOS don't inherit the shell PATH.
-    if (Platform.isMacOS) {
-      for (final dir in ['/opt/homebrew/bin', '/usr/local/bin']) {
-        final f = File('$dir/$exeName');
-        if (await f.exists()) return f.path;
-      }
+
+    // 2. Common system install locations
+    final systemDirs = [
+      if (Platform.isMacOS) ...const ['/opt/homebrew/bin', '/usr/local/bin'],
+      if (Platform.isLinux) ...[
+        '/usr/bin',
+        '/usr/local/bin',
+        '${Platform.environment['HOME'] ?? ''}/.local/bin',
+      ],
+    ];
+    for (final dir in systemDirs) {
+      final f = File('$dir/$exeName');
+      if (await f.exists()) return f.path;
     }
+
+    // 3. Shell PATH
     try {
       final r = await Process.run(exeName, ['--version']);
       if (r.exitCode == 0) return exeName;
     } catch (_) {}
-    return null;
+
+    // 4. Auto-download into app support dir and cache for future runs
+    return _autoDownloadYtDlp();
+  }
+
+  /// Downloads yt-dlp from GitHub Releases into the app support directory.
+  Future<String?> _autoDownloadYtDlp() async {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final exeName = Platform.isWindows ? 'yt-dlp.exe' : 'yt-dlp';
+      final dest = File('${supportDir.path}/$exeName');
+
+      // Re-use if already downloaded and working.
+      if (await dest.exists()) {
+        try {
+          final r = await Process.run(dest.path, ['--version']);
+          if (r.exitCode == 0) return dest.path;
+        } catch (_) {}
+      }
+
+      final assetName = Platform.isWindows
+          ? 'yt-dlp.exe'
+          : Platform.isMacOS
+              ? 'yt-dlp_macos'
+              : 'yt-dlp';
+      final url =
+          'https://github.com/yt-dlp/yt-dlp/releases/latest/download/$assetName';
+      debugPrint('[DartPlayer] Downloading yt-dlp from $url …');
+
+      final tmp = File('${dest.path}.tmp');
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(url));
+        final resp = await req.close().timeout(const Duration(minutes: 5));
+        if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+        final sink = tmp.openWrite();
+        try {
+          await resp.pipe(sink);
+        } finally {
+          await sink.close();
+        }
+        await tmp.rename(dest.path);
+        if (!Platform.isWindows) {
+          await Process.run('chmod', ['+x', dest.path]);
+        }
+        debugPrint('[DartPlayer] yt-dlp ready at ${dest.path}');
+        return dest.path;
+      } finally {
+        client.close();
+        if (await tmp.exists()) try { await tmp.delete(); } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('[DartPlayer] yt-dlp auto-download failed: $e');
+      return null;
+    }
   }
 
   /// yt-dlp tracks YouTube's changes (PO tokens, signature rotation) far

@@ -126,3 +126,15 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# Bundle yt-dlp next to the exe if present (used to fetch audio; not committed
+# to git — download yt-dlp from github.com/yt-dlp/yt-dlp/releases into
+# linux/tools/ before building, or the app will auto-download it on first run).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/yt-dlp")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/yt-dlp"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}"
+    COMPONENT Runtime
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                GROUP_READ GROUP_EXECUTE
+                WORLD_READ WORLD_EXECUTE)
+endif()

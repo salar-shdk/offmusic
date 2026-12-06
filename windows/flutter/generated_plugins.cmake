@@ -5,8 +5,8 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   media_kit_libs_windows_audio
   screen_retriever_windows
-  url_launcher_windows
   share_plus
+  url_launcher_windows
   window_manager
 )
 

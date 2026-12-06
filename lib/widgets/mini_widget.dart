@@ -1,10 +1,13 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 import '../providers/player_provider.dart';
 import '../services/audio_service.dart' as audio show RepeatMode;
 import '../services/desktop_integration.dart';
+import '../theme/fonts.dart';
 
 /// Desktop mini widget: a small frameless, always-on-top card showing the
 /// current song and basic controls. Drag anywhere to move it, double-click to
@@ -22,6 +25,16 @@ class _MiniWidgetState extends State<MiniWidget> {
   bool _dragging = false;
   double _dragValue = 0;
 
+  // Window drag.
+  // Mouse/trackpad → GestureDetector.onPanStart → windowManager.startDragging().
+  // Touch/stylus   → Listener.onPointerDown → native "offmusic/touch_drag" channel.
+  //   The native side captures the actual GdkDevice (touch device) + screen coords
+  //   from each GDK_BUTTON_PRESS / GDK_TOUCH_BEGIN before GTK dispatches it.
+  //   startDragging() always uses gdk_seat_get_pointer() (the mouse device), which
+  //   has no active serial for touch events, so it silently fails on touch screens.
+  //   Our channel calls gdk_window_begin_move_drag_for_device() with the correct device.
+  static const _touchDragChannel = MethodChannel('offmusic/touch_drag');
+
   static String _fmt(Duration d) {
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
@@ -35,13 +48,13 @@ class _MiniWidgetState extends State<MiniWidget> {
     final song = player.currentSong;
     final layout = desktop.miniSize;
 
-    final (Color bg, Color fg) = switch (desktop.style) {
-      MiniStyle.dark => (const Color(0xCC000000), Colors.white),
-      MiniStyle.light => (const Color(0xCCFFFFFF), const Color(0xFF111111)),
-      MiniStyle.glass => (const Color(0x33000000), Colors.white),
+    final (Color bg, Color fg, Color border) = switch (desktop.style) {
+      MiniStyle.dark  => (const Color(0xE6000000), Colors.white,         const Color(0x26FFFFFF)),
+      MiniStyle.light => (const Color(0xF0FFFFFF), const Color(0xFF111111), const Color(0x26000000)),
+      MiniStyle.glass => (const Color(0x80000000), Colors.white,         const Color(0x40FFFFFF)),
     };
-    final shadows = desktop.style == MiniStyle.glass
-        ? const [Shadow(blurRadius: 6, color: Color(0x99000000))]
+    final shadows = (desktop.style == MiniStyle.glass)
+        ? const [Shadow(blurRadius: 8, color: Color(0xCC000000))]
         : null;
     final dim = fg.withValues(alpha: 0.7);
     final accent = Theme.of(context).colorScheme.primary;
@@ -50,6 +63,16 @@ class _MiniWidgetState extends State<MiniWidget> {
         ? 0.0
         : (player.position.inMilliseconds / player.duration.inMilliseconds)
               .clamp(0.0, 1.0);
+
+    TextStyle ts(double size, Color color, {FontWeight weight = FontWeight.w400}) =>
+        TextStyle(
+          fontFamily: kFontFamily,
+          fontFamilyFallback: kFontFallback,
+          fontSize: size,
+          fontWeight: weight,
+          color: color,
+          shadows: shadows,
+        );
 
     Widget iconBtn(
       IconData icon,
@@ -101,23 +124,14 @@ class _MiniWidgetState extends State<MiniWidget> {
             maxLines: lines,
             textAlign: ta,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: fg,
-              fontSize: titleSize,
-              fontWeight: FontWeight.w700,
-              shadows: shadows,
-            ),
+            style: ts(titleSize, fg, weight: FontWeight.w700),
           ),
           Text(
             song?.artist ?? 'offmusic',
             maxLines: 1,
             textAlign: ta,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: dim,
-              fontSize: titleSize - 3,
-              shadows: shadows,
-            ),
+            style: ts(titleSize - 3, dim),
           ),
           if (album && song != null && song.album.isNotEmpty)
             Text(
@@ -125,31 +139,26 @@ class _MiniWidgetState extends State<MiniWidget> {
               maxLines: 1,
               textAlign: ta,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: dim,
-                fontSize: titleSize - 5,
-                shadows: shadows,
-              ),
+              style: ts(titleSize - 5, dim),
             ),
         ],
       );
     }
 
-    Widget progressRow() => Row(
-      children: [
-        Text(
-          _fmt(player.position),
-          style: TextStyle(color: dim, fontSize: 11, shadows: shadows),
-        ),
-        Expanded(
-          child: SliderTheme(
+    Widget progressRow() => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              trackHeight: 4,
+              trackHeight: 3,
               activeTrackColor: fg,
-              inactiveTrackColor: fg.withValues(alpha: 0.25),
+              inactiveTrackColor: fg.withValues(alpha: 0.2),
               thumbColor: fg,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 0),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
               overlayShape: SliderComponentShape.noOverlay,
+              trackShape: const RoundedRectSliderTrackShape(),
             ),
             child: Slider(
               value: _dragging ? _dragValue : progress,
@@ -167,12 +176,18 @@ class _MiniWidgetState extends State<MiniWidget> {
               },
             ),
           ),
-        ),
-        Text(
-          _fmt(player.duration),
-          style: TextStyle(color: dim, fontSize: 11, shadows: shadows),
-        ),
-      ],
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(_fmt(player.position), style: ts(11, dim)),
+                Text(_fmt(player.duration), style: ts(11, dim)),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
 
     Widget controls({bool extras = true, double main = 38}) => Row(
@@ -239,18 +254,17 @@ class _MiniWidgetState extends State<MiniWidget> {
       case MiniSize.wide:
         radius = 18;
         body = Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Row(
                 children: [
                   art(96, 12),
-                  const SizedBox(width: 16),
-                  Expanded(child: texts(titleSize: 20)),
+                  const SizedBox(width: 14),
+                  Expanded(child: texts(titleSize: 19)),
                 ],
               ),
-              const SizedBox(height: 10),
               progressRow(),
               controls(),
             ],
@@ -259,7 +273,7 @@ class _MiniWidgetState extends State<MiniWidget> {
       case MiniSize.square:
         radius = 28;
         body = Padding(
-          padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
           child: Column(
             children: [
               Expanded(
@@ -267,14 +281,13 @@ class _MiniWidgetState extends State<MiniWidget> {
                   child: AspectRatio(aspectRatio: 1, child: art(400, 18)),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               texts(
-                titleSize: 18,
+                titleSize: 17,
                 album: false,
                 lines: 1,
                 align: CrossAxisAlignment.center,
               ),
-              const SizedBox(height: 6),
               progressRow(),
               controls(extras: false, main: 38),
             ],
@@ -289,13 +302,36 @@ class _MiniWidgetState extends State<MiniWidget> {
         onExit: (_) => setState(() => _hover = false),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(radius),
-          child: GestureDetector(
+          child: Listener(
             behavior: HitTestBehavior.translucent,
-            onDoubleTap: desktop.cycleSize,
-            onPanStart: (_) => windowManager.startDragging(),
+            // For touch/stylus: call the native channel on pointer-down (before
+            // slop threshold), while the GDK event serial is still fresh.
+            // gdk_window_begin_move_drag_for_device() on Wayland needs the
+            // serial from the active touch event; calling it later (after
+            // onPanStart's slop delay) causes the compositor to reject it.
+            onPointerDown: (e) {
+              if (e.kind == PointerDeviceKind.touch ||
+                  e.kind == PointerDeviceKind.stylus) {
+                _touchDragChannel.invokeMethod<void>('startDrag');
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onDoubleTap: desktop.cycleSize,
+              onPanStart: (d) {
+                if (d.kind == PointerDeviceKind.touch ||
+                    d.kind == PointerDeviceKind.stylus) return;
+                // Mouse / trackpad: standard window_manager drag (uses
+                // gdk_seat_get_pointer() which is correct for mouse).
+                windowManager.startDragging();
+              },
             child: Builder(
-              builder: (_) => Container(
-                color: bg,
+              builder: (_) => DecoratedBox(
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(color: border, width: 0.5),
+                ),
                 child: Stack(
                   children: [
                     Positioned.fill(child: body),
@@ -337,6 +373,7 @@ class _MiniWidgetState extends State<MiniWidget> {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

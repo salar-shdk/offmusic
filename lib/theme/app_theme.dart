@@ -1,4 +1,34 @@
 import 'package:flutter/material.dart';
+import 'fonts.dart';
+
+const _notoSans = kFontFamily;
+const _fontFallback = kFontFallback;
+
+// Apply NotoSans + fallback chain to every style in a TextTheme.
+TextTheme _withFonts(TextTheme t) {
+  TextStyle _fix(TextStyle? s) =>
+      (s ?? const TextStyle()).copyWith(
+        fontFamily: _notoSans,
+        fontFamilyFallback: _fontFallback,
+      );
+  return TextTheme(
+    displayLarge: _fix(t.displayLarge),
+    displayMedium: _fix(t.displayMedium),
+    displaySmall: _fix(t.displaySmall),
+    headlineLarge: _fix(t.headlineLarge),
+    headlineMedium: _fix(t.headlineMedium),
+    headlineSmall: _fix(t.headlineSmall),
+    titleLarge: _fix(t.titleLarge),
+    titleMedium: _fix(t.titleMedium),
+    titleSmall: _fix(t.titleSmall),
+    bodyLarge: _fix(t.bodyLarge),
+    bodyMedium: _fix(t.bodyMedium),
+    bodySmall: _fix(t.bodySmall),
+    labelLarge: _fix(t.labelLarge),
+    labelMedium: _fix(t.labelMedium),
+    labelSmall: _fix(t.labelSmall),
+  );
+}
 
 class AppTheme {
   static const _seedColor = Color(0xFFE8375A);
@@ -23,7 +53,12 @@ class AppTheme {
         backgroundColor: const Color(0xFF141414),
         indicatorColor: cs.primary.withOpacity(0.2),
         labelTextStyle: WidgetStateProperty.all(
-          const TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+          TextStyle(
+            fontFamily: _notoSans,
+            fontFamilyFallback: _fontFallback,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+          ),
         ),
       ),
       bottomSheetTheme: const BottomSheetThemeData(
@@ -42,34 +77,50 @@ class AppTheme {
       chipTheme: ChipThemeData(
         backgroundColor: const Color(0xFF2A2A2A),
         selectedColor: cs.primary.withOpacity(0.3),
-        labelStyle: const TextStyle(fontSize: 13),
+        labelStyle: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
+          fontSize: 13,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         side: BorderSide.none,
       ),
-      textTheme: base.textTheme.copyWith(
-        displayLarge: const TextStyle(
+      textTheme: _withFonts(base.textTheme).copyWith(
+        displayLarge: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
           fontSize: 32,
           fontWeight: FontWeight.bold,
           letterSpacing: -0.5,
         ),
-        headlineMedium: const TextStyle(
+        headlineMedium: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
           fontSize: 22,
           fontWeight: FontWeight.bold,
         ),
-        titleLarge: const TextStyle(
+        titleLarge: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
           fontSize: 18,
           fontWeight: FontWeight.w600,
         ),
-        titleMedium: const TextStyle(
+        titleMedium: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
           fontSize: 15,
           fontWeight: FontWeight.w500,
         ),
         bodyLarge: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
           fontSize: 15,
           color: Colors.white.withOpacity(0.9),
         ),
         bodyMedium: TextStyle(
+          fontFamily: _notoSans,
+          fontFamilyFallback: _fontFallback,
           fontSize: 13,
           color: Colors.white.withOpacity(0.6),
         ),

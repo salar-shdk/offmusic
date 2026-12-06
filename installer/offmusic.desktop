@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=offmusic
+GenericName=Music Player
+Comment=Stream YouTube Music with offline caching, playlists, lyrics, and more
+Exec=offmusic
+Icon=offmusic
+Type=Application
+Categories=Audio;Music;Player;AudioVideo;
+Keywords=music;youtube;player;stream;offline;
+StartupWMClass=offmusic
+MimeType=x-scheme-handler/youtubemusic;

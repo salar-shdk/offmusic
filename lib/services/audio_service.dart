@@ -98,6 +98,9 @@ class AudioPlayerService {
   // Incremented each time a new song is requested. Stale loads check this
   // and bail out if superseded, preventing two songs playing at once.
   int _activeLoadId = 0;
+  // Tracks in-flight background prefetch futures (videoId → Future<bool>).
+  // Used to avoid starting a second concurrent download for the same song.
+  final Map<String, Future<bool>> _activePrefetch = {};
 
   Stream<PlayerState> get stateStream => _stateController.stream;
   /// Emits a song ID each time a song is successfully cached to disk.
@@ -338,15 +341,32 @@ class AudioPlayerService {
         debugPrint('[Audio] playing from cache: $cachedPath');
         await _method.invokeMethod('play', {...meta, 'filePath': cachedPath});
       } else if (_useDartPlayer) {
-        // Desktop: download to the offline cache first, then play the local
-        // file (see DartPlayerBackend.download).
-        final destPath = await _cache.getAudioFilePath(song.id);
-        await _method.invokeMethod('downloadAudio',
-            {'videoId': song.id, 'destPath': destPath});
-        await _db.updateSongCache(song.id, destPath);
-        _songCachedController.add(song.id);
-        if (id != _activeLoadId) return; // superseded while downloading
-        await _method.invokeMethod('play', {...meta, 'filePath': destPath});
+        // If a background prefetch for this song is already running, wait for
+        // it instead of starting a conflicting second yt-dlp process (both
+        // would write to the same temp file, causing corruption / failure).
+        final inFlight = _activePrefetch[song.id];
+        String? preloadedPath;
+        if (inFlight != null) {
+          AppLog.i('AudioService', 'waiting for in-flight prefetch of ${song.id.substring(0, song.id.length.clamp(0, 11))}');
+          await inFlight; // completes whether the prefetch succeeded or failed
+          if (id != _activeLoadId) return;
+          preloadedPath = await _cache.getCachedAudioPath(song.id);
+          if (id != _activeLoadId) return;
+        }
+
+        if (preloadedPath != null) {
+          debugPrint('[Audio] prefetch ready: $preloadedPath');
+          await _method.invokeMethod('play', {...meta, 'filePath': preloadedPath});
+        } else {
+          // No prefetch was running (or it failed) — download now.
+          final destPath = await _cache.getAudioFilePath(song.id);
+          await _method.invokeMethod('downloadAudio',
+              {'videoId': song.id, 'destPath': destPath});
+          await _db.updateSongCache(song.id, destPath);
+          _songCachedController.add(song.id);
+          if (id != _activeLoadId) return; // superseded while downloading
+          await _method.invokeMethod('play', {...meta, 'filePath': destPath});
+        }
       } else if (!kIsWeb && Platform.isIOS) {
         // iOS native player cannot resolve YouTube video IDs — resolve here.
         final streamUrl = await _streamUrlResolver?.call(song.id);
@@ -362,6 +382,8 @@ class AudioPlayerService {
         // Only cache in background if this load is still the active one.
         if (id == _activeLoadId) _cacheInBackground(song);
       }
+      // Prefetch the next song so it's ready when this one ends.
+      if (id == _activeLoadId) _prefetchNext();
       // isLoading → false will come via event channel once buffering starts
     } catch (e) {
       debugPrint('[Audio] play error: $e');
@@ -373,6 +395,33 @@ class AudioPlayerService {
 
   void _cacheInBackground(Song song) {
     cacheSong(song);
+  }
+
+  // Kick off a background download of the next queued song so it's ready
+  // when the current song ends. No-ops if already cached, already prefetching,
+  // in shuffle mode (next song is unpredictable), or at end of queue.
+  void _prefetchNext() {
+    final queue = _state.queue;
+    if (queue.isEmpty || _state.shuffle) return;
+    if (_state.repeatMode == RepeatMode.one) return;
+
+    int nextIndex = _state.queueIndex + 1;
+    if (nextIndex >= queue.length) {
+      if (_state.repeatMode == RepeatMode.all) {
+        nextIndex = 0;
+      } else {
+        return;
+      }
+    }
+
+    final next = queue[nextIndex];
+    if (next.isAvailableOffline) return;
+    if (_activePrefetch.containsKey(next.id)) return; // already in-flight
+
+    AppLog.i('AudioService', 'prefetch next: ${next.id.substring(0, next.id.length.clamp(0, 11))} "${next.title}"');
+    final f = cacheSong(next);
+    _activePrefetch[next.id] = f;
+    f.whenComplete(() => _activePrefetch.remove(next.id));
   }
 
   /// Downloads [song] to local storage without playing it.

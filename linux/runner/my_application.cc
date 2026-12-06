@@ -3,6 +3,8 @@
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "mpris.h"
+#include "touch_drag.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -22,6 +24,18 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+
+  // Request an RGBA (32-bit) GDK visual for this window BEFORE it is realized.
+  // This is the prerequisite for a transparent framebuffer: once the window
+  // has been realized on an RGB visual it cannot be changed, so this must
+  // happen here, not from Dart / window_manager at runtime.
+  gtk_widget_set_app_paintable(GTK_WIDGET(window), TRUE);
+  GdkScreen* screen = gtk_widget_get_screen(GTK_WIDGET(window));
+  GdkVisual* rgba_visual = gdk_screen_get_rgba_visual(screen);
+  if (rgba_visual != nullptr) {
+    gtk_widget_set_visual(GTK_WIDGET(window), rgba_visual);
+  }
+
   gtk_window_set_default_size(window, 1280, 720);
 
   // If you want to use a header bar, uncomment the following lines.
@@ -41,9 +55,9 @@ static void my_application_activate(GApplication* application) {
 
   FlView* view = fl_view_new(project);
   GdkRGBA background_color;
-  // Background defaults to black, override it here if necessary, e.g. #00000000
-  // for transparent.
-  gdk_rgba_parse(&background_color, "#000000");
+  // Transparent background so the mini widget's rounded corners and glass mode
+  // show the desktop through the window (requires a compositing WM).
+  gdk_rgba_parse(&background_color, "#00000000");
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
@@ -55,6 +69,15 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  // Start the MPRIS D-Bus service so desktop shells and media keys work.
+  FlEngine* engine = fl_view_get_engine(view);
+  FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
+  mpris_init(messenger);
+
+  // Native touch-drag support: captures the GDK input device from each
+  // press/touch-begin event so startDragging works for touch screens too.
+  touch_drag_init(messenger, window, GTK_WIDGET(view));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

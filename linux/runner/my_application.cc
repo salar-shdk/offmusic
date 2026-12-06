@@ -75,9 +75,7 @@ static void my_application_activate(GApplication* application) {
   FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(engine);
   mpris_init(messenger);
 
-  // Native touch-drag support: captures the GDK input device from each
-  // press/touch-begin event so startDragging works for touch screens too.
-  touch_drag_init(messenger, window, GTK_WIDGET(view));
+  touch_drag_init(messenger);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

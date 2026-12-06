@@ -6,6 +6,7 @@ import '../models/song.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../models/playlist.dart';
+import 'app_paths.dart';
 
 class DatabaseService {
   static const _songsBox = 'songs';
@@ -19,7 +20,12 @@ class DatabaseService {
   static const _playlistOrderKey = 'playlist_order';
 
   static Future<void> init() async {
-    await Hive.initFlutter();
+    await AppPaths.init();
+    if (Platform.isLinux) {
+      Hive.init(AppPaths.dataDir.path);
+    } else {
+      await Hive.initFlutter();
+    }
     Hive.registerAdapter(SongAdapter());
     Hive.registerAdapter(AlbumAdapter());
     Hive.registerAdapter(ArtistAdapter());
@@ -33,6 +39,18 @@ class DatabaseService {
       Hive.openBox<int>(_lastPlayedBox),
       Hive.openBox<dynamic>(_metaBox),
     ]);
+
+    final oldDir = AppPaths.migratedFrom;
+    if (oldDir != null) {
+      for (final song in Hive.box<Song>(_songsBox).values) {
+        final path = song.cachedAudioPath;
+        if (path != null && path.startsWith('$oldDir/')) {
+          song.cachedAudioPath =
+              AppPaths.dataDir.path + path.substring(oldDir.length);
+          await song.save();
+        }
+      }
+    }
   }
 
   // Songs

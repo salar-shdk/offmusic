@@ -1,5 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:provider/provider.dart';
@@ -21,19 +22,11 @@ class MiniWidget extends StatefulWidget {
 }
 
 class _MiniWidgetState extends State<MiniWidget> {
+  static const _touchDrag = MethodChannel('offmusic/touch_drag');
+
   bool _hover = false;
   bool _dragging = false;
   double _dragValue = 0;
-
-  // Window drag.
-  // Mouse/trackpad → GestureDetector.onPanStart → windowManager.startDragging().
-  // Touch/stylus   → Listener.onPointerDown → native "offmusic/touch_drag" channel.
-  //   The native side captures the actual GdkDevice (touch device) + screen coords
-  //   from each GDK_BUTTON_PRESS / GDK_TOUCH_BEGIN before GTK dispatches it.
-  //   startDragging() always uses gdk_seat_get_pointer() (the mouse device), which
-  //   has no active serial for touch events, so it silently fails on touch screens.
-  //   Our channel calls gdk_window_begin_move_drag_for_device() with the correct device.
-  static const _touchDragChannel = MethodChannel('offmusic/touch_drag');
 
   static String _fmt(Duration d) {
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
@@ -302,29 +295,15 @@ class _MiniWidgetState extends State<MiniWidget> {
         onExit: (_) => setState(() => _hover = false),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(radius),
-          child: Listener(
+          child: GestureDetector(
             behavior: HitTestBehavior.translucent,
-            // For touch/stylus: call the native channel on pointer-down (before
-            // slop threshold), while the GDK event serial is still fresh.
-            // gdk_window_begin_move_drag_for_device() on Wayland needs the
-            // serial from the active touch event; calling it later (after
-            // onPanStart's slop delay) causes the compositor to reject it.
-            onPointerDown: (e) {
-              if (e.kind == PointerDeviceKind.touch ||
-                  e.kind == PointerDeviceKind.stylus) {
-                _touchDragChannel.invokeMethod<void>('startDrag');
-              }
+            onDoubleTap: desktop.cycleSize,
+            onPanStart: (_) {
+              windowManager.startDragging();
+              // The compositor swallows the touch-end once the drag starts;
+              // without this Flutter thinks the finger is still down.
+              if (Platform.isLinux) _touchDrag.invokeMethod('releaseTouch');
             },
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onDoubleTap: desktop.cycleSize,
-              onPanStart: (d) {
-                if (d.kind == PointerDeviceKind.touch ||
-                    d.kind == PointerDeviceKind.stylus) return;
-                // Mouse / trackpad: standard window_manager drag (uses
-                // gdk_seat_get_pointer() which is correct for mouse).
-                windowManager.startDragging();
-              },
             child: Builder(
               builder: (_) => DecoratedBox(
                 decoration: BoxDecoration(
@@ -373,7 +352,6 @@ class _MiniWidgetState extends State<MiniWidget> {
               ),
             ),
           ),
-        ),
         ),
       ),
     );

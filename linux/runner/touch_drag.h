@@ -4,16 +4,8 @@
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
 
-// Registers a GDK event filter on `view` that records the input device and
-// screen-global coordinates from every GDK_BUTTON_PRESS / GDK_TOUCH_BEGIN
-// event.  Also registers a MethodChannel "offmusic/touch_drag" with a
-// "startDrag" method: when Flutter calls it, the stored device is used to
-// invoke gdk_window_begin_move_drag_for_device() on `window`, initiating a
-// native window-move drag with the correct device (touch or pointer).
-//
-// Must be called after the window and view are both realized.
-void touch_drag_init(FlBinaryMessenger* messenger,
-                     GtkWindow*         window,
-                     GtkWidget*         view);
+// Registers the "offmusic/touch_drag" channel. Its "releaseTouch" method ends
+// the active touch in Flutter after a window drag takes over the input.
+void touch_drag_init(FlBinaryMessenger* messenger);
 
 #endif  // FLUTTER_TOUCH_DRAG_H_

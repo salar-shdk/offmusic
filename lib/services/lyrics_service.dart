@@ -2,15 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 import '../models/lyrics.dart';
+import 'app_paths.dart';
 
 class LyricsService {
   static const _baseUrl = 'https://lrclib.net/api';
 
   Future<File> _cacheFile(String songId) async {
-    final dir = await getApplicationDocumentsDirectory();
-    final cacheDir = Directory('${dir.path}/lyrics_cache');
+    final cacheDir = Directory('${AppPaths.dataDir.path}/lyrics_cache');
     if (!await cacheDir.exists()) await cacheDir.create(recursive: true);
     return File('${cacheDir.path}/$songId.json');
   }

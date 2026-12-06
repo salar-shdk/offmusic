@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
+import 'app_paths.dart';
 import '../models/song.dart';
 import 'database_service.dart';
 
@@ -11,8 +11,7 @@ class CacheService {
   CacheService(this._db);
 
   Future<Directory> _getCacheDirectory() async {
-    final appDir = await getApplicationDocumentsDirectory();
-    final cacheDir = Directory('${appDir.path}/$_cacheDir');
+    final cacheDir = Directory('${AppPaths.dataDir.path}/$_cacheDir');
     if (!await cacheDir.exists()) {
       await cacheDir.create(recursive: true);
     }
